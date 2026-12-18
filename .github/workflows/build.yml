@@ -8,6 +8,381 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Write project files
+        run: |
+          rm -rf app/src
+          cat > settings.gradle.kts <<'END_OF_FILE_X'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "VoiceAgent"
+          include(":app")
+          END_OF_FILE_X
+          cat > build.gradle.kts <<'END_OF_FILE_X'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          END_OF_FILE_X
+          cat > gradle.properties <<'END_OF_FILE_X'
+          org.gradle.jvmargs=-Xmx2g
+          android.useAndroidX=false
+          kotlin.code.style=official
+          END_OF_FILE_X
+          mkdir -p app
+          cat > app/build.gradle.kts <<'END_OF_FILE_X'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.example.voiceagent"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.example.voiceagent"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+          END_OF_FILE_X
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'END_OF_FILE_X'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.RECORD_AUDIO" />
+              <uses-permission android:name="android.permission.CALL_PHONE" />
+              <uses-permission android:name="android.permission.SEND_SMS" />
+              <uses-permission android:name="android.permission.READ_CONTACTS" />
+
+              <queries>
+                  <intent>
+                      <action android:name="android.speech.RecognitionService" />
+                  </intent>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN" />
+                      <category android:name="android.intent.category.LAUNCHER" />
+                  </intent>
+              </queries>
+
+              <application
+                  android:label="Voice Agent"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          END_OF_FILE_X
+          mkdir -p app/src/main/java/com/example/voiceagent
+          cat > app/src/main/java/com/example/voiceagent/MainActivity.kt <<'END_OF_FILE_X'
+          package com.example.voiceagent
+
+          import android.Manifest
+          import android.app.Activity
+          import android.app.AlertDialog
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Bundle
+          import android.provider.ContactsContract
+          import android.speech.RecognitionListener
+          import android.speech.RecognizerIntent
+          import android.speech.SpeechRecognizer
+          import android.speech.tts.TextToSpeech
+          import android.telephony.SmsManager
+          import android.view.Gravity
+          import android.widget.Button
+          import android.widget.EditText
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.net.HttpURLConnection
+          import java.net.URL
+          import java.util.Locale
+
+          class MainActivity : Activity() {
+
+              companion object {
+                  // Model badalna ho to sirf yahan badlo
+                  const val MODEL = "claude-sonnet-5-5"
+                  const val SYSTEM = """You are the brain of a voice assistant app on an Android phone.
+          The user speaks Hindi, English or Hinglish. Reply with ONLY one JSON object, no other text:
+          {"action":"call|sms|email|open_app|none","name":"contact name or empty","number":"phone number if the user said digits, else empty","text":"sms or email body","subject":"email subject","to":"email address if given","app":"app name for open_app","reply":"one short friendly sentence in the user's language"}
+          Use action "none" for normal questions and put the answer in reply."""
+              }
+
+              private lateinit var status: TextView
+              private lateinit var keyField: EditText
+              private var recognizer: SpeechRecognizer? = null
+              private var tts: TextToSpeech? = null
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+
+                  val prefs = getSharedPreferences("va", Context.MODE_PRIVATE)
+
+                  val root = LinearLayout(this)
+                  root.orientation = LinearLayout.VERTICAL
+                  root.setPadding(48, 96, 48, 48)
+
+                  keyField = EditText(this)
+                  keyField.hint = "Claude API key (sk-ant-...)"
+                  keyField.setText(prefs.getString("key", ""))
+                  keyField.setSingleLine()
+
+                  val mic = Button(this)
+                  mic.text = "Bolo"
+                  mic.textSize = 24f
+
+                  status = TextView(this)
+                  status.text = "Mic dabao aur bolo"
+                  status.textSize = 18f
+                  status.gravity = Gravity.START
+                  status.setPadding(0, 48, 0, 0)
+
+                  root.addView(keyField)
+                  root.addView(mic)
+                  root.addView(status)
+                  setContentView(root)
+
+                  tts = TextToSpeech(this) { _ ->
+                      tts?.setLanguage(Locale("hi", "IN"))
+                  }
+
+                  requestPermissions(
+                      arrayOf(
+                          Manifest.permission.RECORD_AUDIO,
+                          Manifest.permission.CALL_PHONE,
+                          Manifest.permission.SEND_SMS,
+                          Manifest.permission.READ_CONTACTS
+                      ), 1
+                  )
+
+                  mic.setOnClickListener {
+                      prefs.edit().putString("key", keyField.text.toString().trim()).apply()
+                      listen()
+                  }
+              }
+
+              private fun setStatus(s: String) {
+                  runOnUiThread { status.text = s }
+              }
+
+              private fun listen() {
+                  if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                      setStatus("Mic permission do")
+                      return
+                  }
+                  if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+                      setStatus("Is phone me speech recognition nahi mila")
+                      return
+                  }
+                  recognizer?.destroy()
+                  val rec = SpeechRecognizer.createSpeechRecognizer(this)
+                  rec.setRecognitionListener(object : RecognitionListener {
+                      override fun onReadyForSpeech(p: Bundle?) {
+                          setStatus("Sun raha hoon...")
+                      }
+                      override fun onBeginningOfSpeech() {}
+                      override fun onRmsChanged(v: Float) {}
+                      override fun onBufferReceived(b: ByteArray?) {}
+                      override fun onEndOfSpeech() {}
+                      override fun onPartialResults(p: Bundle?) {}
+                      override fun onEvent(t: Int, p: Bundle?) {}
+                      override fun onError(e: Int) {
+                          setStatus("Samajh nahi aaya (error $e). Dobara bolo.")
+                      }
+                      override fun onResults(r: Bundle?) {
+                          val text = r?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                          if (text.isNullOrBlank()) {
+                              setStatus("Kuch sunai nahi diya")
+                          } else {
+                              handleCommand(text)
+                          }
+                      }
+                  })
+                  recognizer = rec
+                  val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                  i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                  i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
+                  rec.startListening(i)
+              }
+
+              private fun handleCommand(text: String) {
+                  val key = keyField.text.toString().trim()
+                  if (key.isEmpty()) {
+                      setStatus("Pehle API key daalo")
+                      return
+                  }
+                  setStatus("Tumne kaha: $text\nSoch raha hoon...")
+                  Thread {
+                      try {
+                          val result = askClaude(key, text)
+                          runOnUiThread { runAction(result) }
+                      } catch (e: Exception) {
+                          setStatus("Error: ${e.message}")
+                      }
+                  }.start()
+              }
+
+              private fun askClaude(key: String, userText: String): JSONObject {
+                  val c = URL("https://api.anthropic.com/v1/messages").openConnection() as HttpURLConnection
+                  c.requestMethod = "POST"
+                  c.setRequestProperty("x-api-key", key)
+                  c.setRequestProperty("anthropic-version", "2023-06-01")
+                  c.setRequestProperty("content-type", "application/json")
+                  c.connectTimeout = 15000
+                  c.readTimeout = 60000
+                  c.doOutput = true
+                  val msg = JSONObject()
+                  msg.put("role", "user")
+                  msg.put("content", userText)
+                  val body = JSONObject()
+                  body.put("model", MODEL)
+                  body.put("max_tokens", 500)
+                  body.put("system", SYSTEM)
+                  body.put("messages", JSONArray().put(msg))
+                  c.outputStream.use { it.write(body.toString().toByteArray()) }
+                  val code = c.responseCode
+                  val stream = if (code in 200..299) c.inputStream else c.errorStream
+                  val raw = stream.bufferedReader().readText()
+                  if (code !in 200..299) throw Exception("API $code: $raw")
+                  val out = JSONObject(raw).getJSONArray("content").getJSONObject(0).getString("text")
+                  val s = out.indexOf('{')
+                  val e = out.lastIndexOf('}')
+                  return JSONObject(out.substring(s, e + 1))
+              }
+
+              @Suppress("DEPRECATION")
+              private fun smsManager(): SmsManager {
+                  return if (Build.VERSION.SDK_INT >= 31) {
+                      getSystemService(SmsManager::class.java)
+                  } else {
+                      SmsManager.getDefault()
+                  }
+              }
+
+              private fun runAction(a: JSONObject) {
+                  val reply = a.optString("reply")
+                  setStatus(reply)
+                  tts?.speak(reply, TextToSpeech.QUEUE_FLUSH, null, "r")
+
+                  when (a.optString("action")) {
+                      "call" -> {
+                          val num = resolveNumber(a)
+                          if (num == null) {
+                              setStatus("Number nahi mila")
+                          } else {
+                              confirm("Call karun: $num ?") {
+                                  startActivity(Intent(Intent.ACTION_CALL, Uri.parse("tel:" + Uri.encode(num))))
+                              }
+                          }
+                      }
+                      "sms" -> {
+                          val num = resolveNumber(a)
+                          val msg = a.optString("text")
+                          if (num == null) {
+                              setStatus("Number nahi mila")
+                          } else {
+                              confirm("$num ko SMS bhejun?\n\n$msg") {
+                                  smsManager().sendTextMessage(num, null, msg, null, null)
+                                  setStatus("SMS bhej diya")
+                              }
+                          }
+                      }
+                      "email" -> {
+                          val i = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:" + a.optString("to")))
+                          i.putExtra(Intent.EXTRA_SUBJECT, a.optString("subject"))
+                          i.putExtra(Intent.EXTRA_TEXT, a.optString("text"))
+                          startActivity(i)
+                      }
+                      "open_app" -> openApp(a.optString("app"))
+                  }
+              }
+
+              private fun resolveNumber(a: JSONObject): String? {
+                  val direct = a.optString("number")
+                  if (direct.isNotBlank()) return direct
+                  val name = a.optString("name")
+                  if (name.isBlank()) return null
+                  if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return null
+                  val col = ContactsContract.CommonDataKinds.Phone.NUMBER
+                  val cur = contentResolver.query(
+                      ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                      arrayOf(col),
+                      ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " LIKE ?",
+                      arrayOf("%" + name + "%"),
+                      null
+                  )
+                  var result: String? = null
+                  if (cur != null) {
+                      if (cur.moveToFirst()) result = cur.getString(0)
+                      cur.close()
+                  }
+                  return result
+              }
+
+              private fun openApp(name: String) {
+                  val li = Intent(Intent.ACTION_MAIN)
+                  li.addCategory(Intent.CATEGORY_LAUNCHER)
+                  val match = packageManager.queryIntentActivities(li, 0).firstOrNull {
+                      it.loadLabel(packageManager).toString().contains(name, ignoreCase = true)
+                  }
+                  val launch = if (match != null) {
+                      packageManager.getLaunchIntentForPackage(match.activityInfo.packageName)
+                  } else {
+                      null
+                  }
+                  if (launch != null) startActivity(launch) else setStatus("App nahi mila: " + name)
+              }
+
+              private fun confirm(msg: String, onYes: () -> Unit) {
+                  AlertDialog.Builder(this)
+                      .setMessage(msg)
+                      .setPositiveButton("Haan") { _, _ -> onYes() }
+                      .setNegativeButton("Nahi", null)
+                      .show()
+              }
+
+              override fun onDestroy() {
+                  recognizer?.destroy()
+                  tts?.shutdown()
+                  super.onDestroy()
+              }
+          }
+          END_OF_FILE_X
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
