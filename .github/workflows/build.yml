@@ -93,6 +93,7 @@ jobs:
                   android:theme="@android:style/Theme.Material.Light.NoActionBar">
                   <activity
                       android:name=".MainActivity"
+                      android:windowSoftInputMode="adjustResize"
                       android:exported="true">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
@@ -107,22 +108,34 @@ jobs:
           package com.example.voiceagent
 
           import android.Manifest
+          import android.animation.ObjectAnimator
+          import android.animation.PropertyValuesHolder
+          import android.animation.ValueAnimator
           import android.app.Activity
           import android.app.AlertDialog
           import android.content.Context
           import android.content.Intent
           import android.content.pm.PackageManager
+          import android.graphics.Color
+          import android.graphics.Typeface
+          import android.graphics.drawable.GradientDrawable
           import android.net.Uri
           import android.os.Build
           import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
           import android.provider.ContactsContract
           import android.speech.RecognitionListener
           import android.speech.RecognizerIntent
           import android.speech.SpeechRecognizer
           import android.speech.tts.TextToSpeech
+          import android.speech.tts.UtteranceProgressListener
           import android.telephony.SmsManager
+          import android.text.InputType
           import android.view.Gravity
-          import android.widget.Button
+          import android.view.View
+          import android.view.ViewGroup
+          import android.view.animation.OvershootInterpolator
           import android.widget.EditText
           import android.widget.LinearLayout
           import android.widget.TextView
@@ -135,50 +148,160 @@ jobs:
           class MainActivity : Activity() {
 
               companion object {
-                  // Model badalna ho to sirf yahan badlo
+                  // Claude model badalna ho to sirf yahan badlo
                   const val MODEL = "claude-sonnet-5-5"
-                  const val SYSTEM = """You are the brain of a voice assistant app on an Android phone.
+                  // OpenRouter ki free models me se apne aap ek chun leta hai
+                  const val FREE_MODEL = "openrouter/free"
+                  const val SYSTEM = """You are Hina, a cute, cheerful anime-style voice assistant girl inside an Android phone app.
           The user speaks Hindi, English or Hinglish. Reply with ONLY one JSON object, no other text:
-          {"action":"call|sms|email|open_app|none","name":"contact name or empty","number":"phone number if the user said digits, else empty","text":"sms or email body","subject":"email subject","to":"email address if given","app":"app name for open_app","reply":"one short friendly sentence in the user's language"}
+          {"action":"call|sms|email|open_app|none","name":"contact name or empty","number":"phone number if the user said digits, else empty","text":"sms or email body","subject":"email subject","to":"email address if given","app":"app name for open_app","reply":"one short, friendly, cheerful sentence in the user's language"}
           Use action "none" for normal questions and put the answer in reply."""
               }
 
-              private lateinit var status: TextView
+              private val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
+              private val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
+
+              private lateinit var avatar: AvatarView
+              private lateinit var bubble: TextView
               private lateinit var keyField: EditText
+              private lateinit var keyPanel: LinearLayout
+              private lateinit var mic: TextView
               private var recognizer: SpeechRecognizer? = null
               private var tts: TextToSpeech? = null
+              private var pulse: ObjectAnimator? = null
+              private val ui = Handler(Looper.getMainLooper())
+              private val prefs by lazy { getSharedPreferences("va", Context.MODE_PRIVATE) }
+
+              private fun dp(v: Int): Int {
+                  return (v * resources.displayMetrics.density).toInt()
+              }
+
+              private fun rounded(color: Int, radiusDp: Int): GradientDrawable {
+                  val g = GradientDrawable()
+                  g.setColor(color)
+                  g.cornerRadius = dp(radiusDp).toFloat()
+                  return g
+              }
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
-
-                  val prefs = getSharedPreferences("va", Context.MODE_PRIVATE)
+                  window.statusBarColor = Color.parseColor("#2B1B5E")
 
                   val root = LinearLayout(this)
                   root.orientation = LinearLayout.VERTICAL
-                  root.setPadding(48, 96, 48, 48)
+                  root.background = GradientDrawable(
+                      GradientDrawable.Orientation.TOP_BOTTOM,
+                      intArrayOf(Color.parseColor("#2B1B5E"), Color.parseColor("#6B3FA0"), Color.parseColor("#FF9FC8"))
+                  )
+                  root.setPadding(dp(16), dp(12), dp(16), dp(20))
 
+                  // Upar ki bar
+                  val top = LinearLayout(this)
+                  top.orientation = LinearLayout.HORIZONTAL
+                  top.gravity = Gravity.CENTER_VERTICAL
+                  val title = TextView(this)
+                  title.text = "Hina  \u2022  Voice Agent"
+                  title.setTextColor(Color.WHITE)
+                  title.textSize = 20f
+                  title.typeface = Typeface.DEFAULT_BOLD
+                  top.addView(title, LinearLayout.LayoutParams(0, WRAP, 1f))
+                  val gear = TextView(this)
+                  gear.text = "\u2699"
+                  gear.textSize = 26f
+                  gear.setTextColor(Color.WHITE)
+                  gear.setPadding(dp(12), dp(4), dp(4), dp(4))
+                  gear.setOnClickListener { toggleKeyPanel() }
+                  top.addView(gear)
+                  root.addView(top, LinearLayout.LayoutParams(MATCH, WRAP))
+
+                  // API key wala panel
+                  keyPanel = LinearLayout(this)
+                  keyPanel.orientation = LinearLayout.VERTICAL
+                  keyPanel.background = rounded(Color.parseColor("#33FFFFFF"), 16)
+                  keyPanel.setPadding(dp(14), dp(10), dp(14), dp(10))
+                  val keyLabel = TextView(this)
+                  keyLabel.text = "API key (OpenRouter sk-or-... ya Claude sk-ant-...)"
+                  keyLabel.setTextColor(Color.WHITE)
+                  keyLabel.textSize = 12f
                   keyField = EditText(this)
-                  keyField.hint = "Claude API key (sk-ant-...)"
                   keyField.setText(prefs.getString("key", ""))
-                  keyField.setSingleLine()
+                  keyField.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                  keyField.setTextColor(Color.WHITE)
+                  keyField.setHintTextColor(Color.parseColor("#AAFFFFFF"))
+                  keyField.hint = "Yahan key paste karo"
+                  keyPanel.addView(keyLabel)
+                  keyPanel.addView(keyField)
+                  val kp = LinearLayout.LayoutParams(MATCH, WRAP)
+                  kp.topMargin = dp(10)
+                  root.addView(keyPanel, kp)
+                  if (keyField.text.toString().trim().isNotEmpty()) {
+                      keyPanel.visibility = View.GONE
+                  }
 
-                  val mic = Button(this)
-                  mic.text = "Bolo"
-                  mic.textSize = 24f
+                  // Anime ladki
+                  avatar = AvatarView(this)
+                  avatar.setOnClickListener { avatar.wave() }
+                  root.addView(avatar, LinearLayout.LayoutParams(MATCH, 0, 1f))
 
-                  status = TextView(this)
-                  status.text = "Mic dabao aur bolo"
-                  status.textSize = 18f
-                  status.gravity = Gravity.START
-                  status.setPadding(0, 48, 0, 0)
+                  // Baat karne wala bubble
+                  bubble = TextView(this)
+                  bubble.text = ""
+                  bubble.textSize = 17f
+                  bubble.setTextColor(Color.parseColor("#3B2A5E"))
+                  bubble.background = rounded(Color.parseColor("#F2FFFFFF"), 22)
+                  bubble.setPadding(dp(18), dp(14), dp(18), dp(14))
+                  bubble.minHeight = dp(70)
+                  bubble.maxLines = 6
+                  bubble.gravity = Gravity.CENTER_VERTICAL
+                  bubble.alpha = 0f
+                  root.addView(bubble, LinearLayout.LayoutParams(MATCH, WRAP))
+                  bubble.animate().alpha(1f).setStartDelay(700L).setDuration(500L).start()
 
-                  root.addView(keyField)
-                  root.addView(mic)
-                  root.addView(status)
+                  // Bada gol mic button
+                  mic = TextView(this)
+                  mic.text = "\uD83C\uDFA4"
+                  mic.textSize = 36f
+                  mic.gravity = Gravity.CENTER
+                  val md = GradientDrawable(
+                      GradientDrawable.Orientation.TL_BR,
+                      intArrayOf(Color.parseColor("#FF6FA8"), Color.parseColor("#8E5BFF"))
+                  )
+                  md.shape = GradientDrawable.OVAL
+                  mic.background = md
+                  mic.elevation = dp(8).toFloat()
+                  val mlp = LinearLayout.LayoutParams(dp(92), dp(92))
+                  mlp.gravity = Gravity.CENTER_HORIZONTAL
+                  mlp.topMargin = dp(16)
+                  root.addView(mic, mlp)
+                  mic.translationY = dp(90).toFloat()
+                  mic.alpha = 0f
+                  mic.animate().translationY(0f).alpha(1f).setStartDelay(800L).setDuration(600L)
+                      .setInterpolator(OvershootInterpolator()).start()
+                  mic.setOnClickListener {
+                      saveKey()
+                      tts?.stop()
+                      listen()
+                  }
+
                   setContentView(root)
 
-                  tts = TextToSpeech(this) { _ ->
-                      tts?.setLanguage(Locale("hi", "IN"))
+                  tts = TextToSpeech(this) { code ->
+                      if (code == TextToSpeech.SUCCESS) {
+                          tts?.setLanguage(Locale("hi", "IN"))
+                          tts?.setPitch(1.25f)
+                          tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                              override fun onStart(id: String?) {
+                                  avatar.state = AvatarView.TALKING
+                              }
+                              override fun onDone(id: String?) {
+                                  avatar.state = AvatarView.IDLE
+                              }
+                              override fun onError(id: String?) {
+                                  avatar.state = AvatarView.IDLE
+                              }
+                          })
+                          ui.postDelayed({ say("Hii! Main Hina hoon. Mic dabao aur bolo!") }, 1000L)
+                      }
                   }
 
                   requestPermissions(
@@ -189,15 +312,55 @@ jobs:
                           Manifest.permission.READ_CONTACTS
                       ), 1
                   )
+              }
 
-                  mic.setOnClickListener {
-                      prefs.edit().putString("key", keyField.text.toString().trim()).apply()
-                      listen()
+              private fun saveKey() {
+                  val k = keyField.text.toString().trim()
+                  prefs.edit().putString("key", k).apply()
+                  if (k.isNotEmpty()) keyPanel.visibility = View.GONE
+              }
+
+              private fun toggleKeyPanel() {
+                  if (keyPanel.visibility == View.VISIBLE) {
+                      saveKey()
+                      keyPanel.visibility = View.GONE
+                  } else {
+                      keyPanel.visibility = View.VISIBLE
                   }
               }
 
+              private fun startPulse() {
+                  stopPulse()
+                  val a = ObjectAnimator.ofPropertyValuesHolder(
+                      mic,
+                      PropertyValuesHolder.ofFloat("scaleX", 1f, 1.18f),
+                      PropertyValuesHolder.ofFloat("scaleY", 1f, 1.18f)
+                  )
+                  a.duration = 500L
+                  a.repeatCount = ValueAnimator.INFINITE
+                  a.repeatMode = ValueAnimator.REVERSE
+                  a.start()
+                  pulse = a
+              }
+
+              private fun stopPulse() {
+                  pulse?.cancel()
+                  pulse = null
+                  mic.scaleX = 1f
+                  mic.scaleY = 1f
+              }
+
+              private fun say(text: String) {
+                  bubble.text = text
+                  avatar.state = AvatarView.TALKING
+                  tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "r")
+                  ui.postDelayed({
+                      if (avatar.state == AvatarView.TALKING) avatar.state = AvatarView.IDLE
+                  }, 1200L + text.length * 90L)
+              }
+
               private fun setStatus(s: String) {
-                  runOnUiThread { status.text = s }
+                  runOnUiThread { bubble.text = s }
               }
 
               private fun listen() {
@@ -213,21 +376,29 @@ jobs:
                   val rec = SpeechRecognizer.createSpeechRecognizer(this)
                   rec.setRecognitionListener(object : RecognitionListener {
                       override fun onReadyForSpeech(p: Bundle?) {
-                          setStatus("Sun raha hoon...")
+                          avatar.state = AvatarView.LISTENING
+                          bubble.text = "Sun rahi hoon..."
+                          startPulse()
                       }
                       override fun onBeginningOfSpeech() {}
                       override fun onRmsChanged(v: Float) {}
                       override fun onBufferReceived(b: ByteArray?) {}
-                      override fun onEndOfSpeech() {}
+                      override fun onEndOfSpeech() {
+                          stopPulse()
+                      }
                       override fun onPartialResults(p: Bundle?) {}
                       override fun onEvent(t: Int, p: Bundle?) {}
                       override fun onError(e: Int) {
-                          setStatus("Samajh nahi aaya (error $e). Dobara bolo.")
+                          stopPulse()
+                          avatar.state = AvatarView.IDLE
+                          bubble.text = "Samajh nahi aaya (error $e). Dobara bolo."
                       }
                       override fun onResults(r: Bundle?) {
+                          stopPulse()
                           val text = r?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
                           if (text.isNullOrBlank()) {
-                              setStatus("Kuch sunai nahi diya")
+                              avatar.state = AvatarView.IDLE
+                              bubble.text = "Kuch sunai nahi diya"
                           } else {
                               handleCommand(text)
                           }
@@ -243,46 +414,87 @@ jobs:
               private fun handleCommand(text: String) {
                   val key = keyField.text.toString().trim()
                   if (key.isEmpty()) {
-                      setStatus("Pehle API key daalo")
+                      avatar.state = AvatarView.IDLE
+                      bubble.text = "Pehle upar \u2699 dabake API key daalo"
+                      keyPanel.visibility = View.VISIBLE
                       return
                   }
-                  setStatus("Tumne kaha: $text\nSoch raha hoon...")
+                  avatar.state = AvatarView.THINKING
+                  bubble.text = "Tumne kaha: $text\nSoch rahi hoon..."
                   Thread {
                       try {
-                          val result = askClaude(key, text)
+                          val result = ask(key, text)
                           runOnUiThread { runAction(result) }
                       } catch (e: Exception) {
-                          setStatus("Error: ${e.message}")
+                          runOnUiThread {
+                              avatar.state = AvatarView.IDLE
+                              bubble.text = "Error: ${e.message}"
+                          }
                       }
                   }.start()
               }
 
-              private fun askClaude(key: String, userText: String): JSONObject {
-                  val c = URL("https://api.anthropic.com/v1/messages").openConnection() as HttpURLConnection
+              private fun ask(key: String, userText: String): JSONObject {
+                  val isAnthropic = key.startsWith("sk-ant-")
+                  val url = if (isAnthropic) {
+                      "https://api.anthropic.com/v1/messages"
+                  } else {
+                      "https://openrouter.ai/api/v1/chat/completions"
+                  }
+                  val c = URL(url).openConnection() as HttpURLConnection
                   c.requestMethod = "POST"
-                  c.setRequestProperty("x-api-key", key)
-                  c.setRequestProperty("anthropic-version", "2023-06-01")
                   c.setRequestProperty("content-type", "application/json")
+                  if (isAnthropic) {
+                      c.setRequestProperty("x-api-key", key)
+                      c.setRequestProperty("anthropic-version", "2023-06-01")
+                  } else {
+                      c.setRequestProperty("Authorization", "Bearer " + key)
+                  }
                   c.connectTimeout = 15000
-                  c.readTimeout = 60000
+                  c.readTimeout = 90000
                   c.doOutput = true
+
                   val msg = JSONObject()
                   msg.put("role", "user")
-                  msg.put("content", userText)
                   val body = JSONObject()
-                  body.put("model", MODEL)
-                  body.put("max_tokens", 500)
-                  body.put("system", SYSTEM)
+                  if (isAnthropic) {
+                      msg.put("content", userText)
+                      body.put("model", MODEL)
+                      body.put("system", SYSTEM)
+                  } else {
+                      msg.put("content", SYSTEM + "\n\nUser said: " + userText)
+                      body.put("model", FREE_MODEL)
+                  }
+                  body.put("max_tokens", 800)
                   body.put("messages", JSONArray().put(msg))
+
                   c.outputStream.use { it.write(body.toString().toByteArray()) }
                   val code = c.responseCode
                   val stream = if (code in 200..299) c.inputStream else c.errorStream
                   val raw = stream.bufferedReader().readText()
                   if (code !in 200..299) throw Exception("API $code: $raw")
-                  val out = JSONObject(raw).getJSONArray("content").getJSONObject(0).getString("text")
+
+                  val json = JSONObject(raw)
+                  var out = if (isAnthropic) {
+                      json.getJSONArray("content").getJSONObject(0).getString("text")
+                  } else {
+                      json.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content", "")
+                  }
+                  if (out == "null") out = ""
+
                   val s = out.indexOf('{')
                   val e = out.lastIndexOf('}')
-                  return JSONObject(out.substring(s, e + 1))
+                  if (s >= 0 && e > s) {
+                      try {
+                          return JSONObject(out.substring(s, e + 1))
+                      } catch (ex: Exception) {
+                          // neeche normal jawab ban jayega
+                      }
+                  }
+                  val fallback = JSONObject()
+                  fallback.put("action", "none")
+                  fallback.put("reply", if (out.isBlank()) "Jawab nahi mila, dobara bolo" else out.trim())
+                  return fallback
               }
 
               @Suppress("DEPRECATION")
@@ -296,8 +508,7 @@ jobs:
 
               private fun runAction(a: JSONObject) {
                   val reply = a.optString("reply")
-                  setStatus(reply)
-                  tts?.speak(reply, TextToSpeech.QUEUE_FLUSH, null, "r")
+                  if (reply.isNotBlank()) say(reply) else avatar.state = AvatarView.IDLE
 
                   when (a.optString("action")) {
                       "call" -> {
@@ -318,7 +529,7 @@ jobs:
                           } else {
                               confirm("$num ko SMS bhejun?\n\n$msg") {
                                   smsManager().sendTextMessage(num, null, msg, null, null)
-                                  setStatus("SMS bhej diya")
+                                  say("SMS bhej diya!")
                               }
                           }
                       }
@@ -377,9 +588,318 @@ jobs:
               }
 
               override fun onDestroy() {
+                  ui.removeCallbacksAndMessages(null)
+                  pulse?.cancel()
                   recognizer?.destroy()
                   tts?.shutdown()
                   super.onDestroy()
+              }
+          }
+          END_OF_FILE_X
+          mkdir -p app/src/main/java/com/example/voiceagent
+          cat > app/src/main/java/com/example/voiceagent/AvatarView.kt <<'END_OF_FILE_X'
+          package com.example.voiceagent
+
+          import android.content.Context
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.Paint
+          import android.graphics.Path
+          import android.graphics.RectF
+          import android.view.View
+          import android.view.animation.OvershootInterpolator
+          import kotlin.math.min
+          import kotlin.math.sin
+
+          class AvatarView(context: Context) : View(context) {
+
+              companion object {
+                  const val IDLE = 0
+                  const val LISTENING = 1
+                  const val THINKING = 2
+                  const val TALKING = 3
+              }
+
+              @Volatile
+              var state: Int = IDLE
+
+              private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+              private val path = Path()
+              private val r = RectF()
+              private val t0 = System.currentTimeMillis()
+              private var nextBlink = 2500L
+              private var blinkAt = -1000L
+              private var waveStart = 900L
+              private val overshoot = OvershootInterpolator(2f)
+
+              private val cHairBack = Color.parseColor("#F06FA6")
+              private val cHair = Color.parseColor("#FF9FC8")
+              private val cSkin = Color.parseColor("#FFE4D6")
+              private val cBlush = Color.parseColor("#FF8FA3")
+              private val cDark = Color.parseColor("#3B2A5E")
+              private val cIris = Color.parseColor("#7C6BFF")
+              private val cIrisLight = Color.parseColor("#B9AEFF")
+              private val cPupil = Color.parseColor("#2D1F78")
+              private val cBlue = Color.parseColor("#8EC5FF")
+              private val cWhite = Color.WHITE
+              private val cRibbon = Color.parseColor("#FF4F81")
+              private val cMouth = Color.parseColor("#B03A5B")
+              private val cTongue = Color.parseColor("#FF8FA3")
+              private val cSparkle = Color.parseColor("#FFF3A0")
+
+              // Tap karne par haath hilati hai
+              fun wave() {
+                  waveStart = System.currentTimeMillis() - t0
+              }
+
+              private fun fill(color: Int) {
+                  p.style = Paint.Style.FILL
+                  p.color = color
+              }
+
+              private fun line(color: Int, width: Float) {
+                  p.style = Paint.Style.STROKE
+                  p.color = color
+                  p.strokeWidth = width
+                  p.strokeCap = Paint.Cap.ROUND
+              }
+
+              private fun star(canvas: Canvas, x: Float, y: Float, rad: Float) {
+                  path.reset()
+                  path.moveTo(x, y - rad)
+                  path.quadTo(x, y, x + rad, y)
+                  path.quadTo(x, y, x, y + rad)
+                  path.quadTo(x, y, x - rad, y)
+                  path.quadTo(x, y, x, y - rad)
+                  path.close()
+                  canvas.drawPath(path, p)
+              }
+
+              override fun onDraw(canvas: Canvas) {
+                  super.onDraw(canvas)
+                  val w = width.toFloat()
+                  val h = height.toFloat()
+                  val s = min(w, h / 1.25f)
+                  val t = System.currentTimeMillis() - t0
+                  val tf = t.toFloat()
+                  val st = state
+
+                  // Entry animation: neeche se uchhal kar aati hai
+                  val prog = min(1f, tf / 900f)
+                  val sc = overshoot.getInterpolation(prog)
+                  val cx = w / 2f
+                  val cy = h / 2f - 0.07f * s
+
+                  if (t > nextBlink) {
+                      blinkAt = t
+                      nextBlink = t + kotlin.random.Random.nextLong(2500L, 5000L)
+                  }
+                  val blinking = (t - blinkAt) < 150L
+
+                  canvas.save()
+                  canvas.scale(sc, sc, cx, h)
+
+                  // Peeche halka glow
+                  fill(Color.WHITE)
+                  p.alpha = 45
+                  canvas.drawCircle(cx, cy + 0.08f * s, 0.52f * s, p)
+
+                  // Sparkles
+                  val spx = floatArrayOf(-0.42f, 0.42f, -0.40f, 0.43f)
+                  val spy = floatArrayOf(-0.30f, -0.22f, 0.28f, 0.12f)
+                  for (i in 0..3) {
+                      val tw = (sin(tf / 400f + i * 1.7f) + 1f) / 2f
+                      fill(cSparkle)
+                      p.alpha = (120 + 135 * tw).toInt()
+                      star(canvas, cx + spx[i] * s, cy + spy[i] * s, (0.015f + 0.025f * tw) * s)
+                  }
+
+                  // Sunte time awaaz ki rings
+                  if (st == LISTENING) {
+                      for (k in 0..1) {
+                          val ph = (tf / 1200f + k * 0.5f) % 1f
+                          line(cRibbon, 0.012f * s)
+                          p.alpha = ((1f - ph) * 150f).toInt()
+                          canvas.drawCircle(cx, cy + 0.05f * s, (0.34f + 0.25f * ph) * s, p)
+                      }
+                  }
+
+                  // Halka hilna aur jhukna
+                  val boost = if (st == TALKING) 2.5f else 1f
+                  val bob = sin(tf / 500f) * 0.01f * s * boost
+                  canvas.translate(0f, bob)
+                  canvas.rotate(sin(tf / 1400f) * 2f, cx, cy + 0.3f * s)
+
+                  // Peeche ke baal aur twin tails
+                  val sway = sin(tf / 700f) * 0.02f * s
+                  fill(cHairBack)
+                  r.set(cx - 0.36f * s, cy - 0.36f * s, cx + 0.36f * s, cy + 0.34f * s)
+                  canvas.drawRoundRect(r, 0.2f * s, 0.2f * s, p)
+                  r.set(cx - 0.47f * s + sway, cy - 0.02f * s, cx - 0.27f * s + sway, cy + 0.44f * s)
+                  canvas.drawOval(r, p)
+                  r.set(cx + 0.27f * s - sway, cy - 0.02f * s, cx + 0.47f * s - sway, cy + 0.44f * s)
+                  canvas.drawOval(r, p)
+                  fill(cRibbon)
+                  canvas.drawCircle(cx - 0.34f * s, cy + 0.02f * s, 0.032f * s, p)
+                  canvas.drawCircle(cx + 0.34f * s, cy + 0.02f * s, 0.032f * s, p)
+
+                  // Body
+                  fill(cBlue)
+                  r.set(cx - 0.28f * s, cy + 0.22f * s, cx + 0.28f * s, cy + 0.62f * s)
+                  canvas.drawRoundRect(r, 0.12f * s, 0.12f * s, p)
+                  fill(cWhite)
+                  path.reset()
+                  path.moveTo(cx - 0.11f * s, cy + 0.22f * s)
+                  path.lineTo(cx, cy + 0.36f * s)
+                  path.lineTo(cx + 0.11f * s, cy + 0.22f * s)
+                  path.close()
+                  canvas.drawPath(path, p)
+                  fill(cRibbon)
+                  path.reset()
+                  path.moveTo(cx, cy + 0.31f * s)
+                  path.lineTo(cx - 0.07f * s, cy + 0.27f * s)
+                  path.lineTo(cx - 0.07f * s, cy + 0.36f * s)
+                  path.close()
+                  canvas.drawPath(path, p)
+                  path.reset()
+                  path.moveTo(cx, cy + 0.31f * s)
+                  path.lineTo(cx + 0.07f * s, cy + 0.27f * s)
+                  path.lineTo(cx + 0.07f * s, cy + 0.36f * s)
+                  path.close()
+                  canvas.drawPath(path, p)
+                  canvas.drawCircle(cx, cy + 0.31f * s, 0.016f * s, p)
+
+                  // Haath hilana (hello)
+                  val wt = t - waveStart
+                  if (wt in 0L..2300L) {
+                      val ax = cx + 0.23f * s
+                      val ay = cy + 0.38f * s
+                      canvas.save()
+                      canvas.rotate(20f + sin(wt / 110f) * 25f, ax, ay)
+                      fill(cBlue)
+                      r.set(ax - 0.035f * s, ay - 0.22f * s, ax + 0.035f * s, ay + 0.02f * s)
+                      canvas.drawRoundRect(r, 0.035f * s, 0.035f * s, p)
+                      fill(cSkin)
+                      canvas.drawCircle(ax, ay - 0.235f * s, 0.045f * s, p)
+                      canvas.restore()
+                  }
+
+                  // Chehra
+                  fill(cSkin)
+                  r.set(cx - 0.28f * s, cy - 0.27f * s, cx + 0.28f * s, cy + 0.25f * s)
+                  canvas.drawOval(r, p)
+
+                  // Gaal ki laali
+                  fill(cBlush)
+                  p.alpha = 120
+                  r.set(cx - 0.235f * s, cy + 0.14f * s, cx - 0.145f * s, cy + 0.185f * s)
+                  canvas.drawOval(r, p)
+                  r.set(cx + 0.145f * s, cy + 0.14f * s, cx + 0.235f * s, cy + 0.185f * s)
+                  canvas.drawOval(r, p)
+
+                  // Aankhein
+                  val lx = if (st == THINKING) 0.014f * s else 0f
+                  val ly = if (st == THINKING) -0.012f * s else 0f
+                  for (side in intArrayOf(-1, 1)) {
+                      val ex = cx + side * 0.12f * s
+                      val ey = cy + 0.08f * s
+                      if (blinking) {
+                          line(cDark, 0.014f * s)
+                          r.set(ex - 0.06f * s, ey - 0.03f * s, ex + 0.06f * s, ey + 0.03f * s)
+                          canvas.drawArc(r, 20f, 140f, false, p)
+                      } else {
+                          fill(cDark)
+                          r.set(ex - 0.066f * s, ey - 0.08f * s, ex + 0.066f * s, ey + 0.08f * s)
+                          canvas.drawOval(r, p)
+                          fill(cIris)
+                          r.set(ex - 0.056f * s + lx, ey - 0.07f * s + ly, ex + 0.056f * s + lx, ey + 0.07f * s + ly)
+                          canvas.drawOval(r, p)
+                          fill(cIrisLight)
+                          r.set(ex - 0.045f * s + lx, ey + 0.01f * s + ly, ex + 0.045f * s + lx, ey + 0.065f * s + ly)
+                          canvas.drawOval(r, p)
+                          fill(cPupil)
+                          r.set(ex - 0.03f * s + lx, ey - 0.035f * s + ly, ex + 0.03f * s + lx, ey + 0.04f * s + ly)
+                          canvas.drawOval(r, p)
+                          fill(cWhite)
+                          canvas.drawCircle(ex - 0.02f * s + lx, ey - 0.03f * s + ly, 0.02f * s, p)
+                          canvas.drawCircle(ex + 0.02f * s + lx, ey + 0.03f * s + ly, 0.01f * s, p)
+                      }
+                      line(cDark, 0.012f * s)
+                      r.set(ex - 0.07f * s, ey - 0.085f * s, ex + 0.07f * s, ey + 0.04f * s)
+                      canvas.drawArc(r, 200f, 140f, false, p)
+                  }
+
+                  // Muh
+                  val my = cy + 0.17f * s
+                  when (st) {
+                      TALKING -> {
+                          val open = (sin(tf / 90f) + 1f) / 2f
+                          val hgt = (0.012f + 0.038f * open) * s
+                          fill(cMouth)
+                          r.set(cx - 0.028f * s, my - 0.005f * s, cx + 0.028f * s, my - 0.005f * s + hgt)
+                          canvas.drawOval(r, p)
+                          fill(cTongue)
+                          r.set(cx - 0.016f * s, my + hgt * 0.45f, cx + 0.016f * s, my - 0.005f * s + hgt)
+                          canvas.drawOval(r, p)
+                      }
+                      LISTENING -> {
+                          fill(cMouth)
+                          canvas.drawCircle(cx, my + 0.01f * s, 0.014f * s, p)
+                      }
+                      THINKING -> {
+                          line(cDark, 0.008f * s)
+                          canvas.drawLine(cx - 0.02f * s, my + 0.01f * s, cx + 0.02f * s, my + 0.01f * s, p)
+                      }
+                      else -> {
+                          line(cDark, 0.009f * s)
+                          r.set(cx - 0.035f * s, my - 0.02f * s, cx + 0.035f * s, my + 0.03f * s)
+                          canvas.drawArc(r, 20f, 140f, false, p)
+                      }
+                  }
+
+                  // Aage ke baal (fringe) aur side locks
+                  fill(cHair)
+                  r.set(cx - 0.31f * s, cy - 0.36f * s, cx + 0.31f * s, cy + 0.02f * s)
+                  canvas.drawArc(r, 180f, 180f, true, p)
+                  for (i in 0..4) {
+                      val x0 = cx - 0.31f * s + i * 0.124f * s
+                      val tipY = cy - 0.02f * s + (i % 2) * 0.03f * s
+                      path.reset()
+                      path.moveTo(x0, cy - 0.18f * s)
+                      path.lineTo(x0 + 0.062f * s, tipY)
+                      path.lineTo(x0 + 0.124f * s, cy - 0.18f * s)
+                      path.close()
+                      canvas.drawPath(path, p)
+                  }
+                  r.set(cx - 0.315f * s, cy - 0.20f * s, cx - 0.245f * s, cy + 0.20f * s)
+                  canvas.drawOval(r, p)
+                  r.set(cx + 0.245f * s, cy - 0.20f * s, cx + 0.315f * s, cy + 0.20f * s)
+                  canvas.drawOval(r, p)
+
+                  // Ahoge (sar ka choti sa baal)
+                  line(cHair, 0.022f * s)
+                  path.reset()
+                  path.moveTo(cx, cy - 0.35f * s)
+                  path.quadTo(cx - 0.07f * s + sway, cy - 0.47f * s, cx + 0.05f * s, cy - 0.44f * s)
+                  canvas.drawPath(path, p)
+
+                  // Hair clip
+                  fill(cRibbon)
+                  canvas.drawCircle(cx + 0.19f * s, cy - 0.22f * s, 0.03f * s, p)
+                  fill(cWhite)
+                  canvas.drawCircle(cx + 0.19f * s, cy - 0.22f * s, 0.011f * s, p)
+
+                  // Sochte time upar dots
+                  if (st == THINKING) {
+                      for (i in 0..2) {
+                          val bounce = Math.abs(sin(tf / 200f - i * 0.6f)) * 0.03f * s
+                          fill(cIris)
+                          canvas.drawCircle(cx - 0.08f * s + i * 0.08f * s, cy - 0.52f * s - bounce, 0.018f * s, p)
+                      }
+                  }
+
+                  canvas.restore()
+                  postInvalidateOnAnimation()
               }
           }
           END_OF_FILE_X
