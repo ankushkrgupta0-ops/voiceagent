@@ -113,11 +113,42 @@ jobs:
                       </intent-filter>
                   </activity>
                   <service
+                      android:name=".NoxAccess"
+                      android:exported="true"
+                      android:label="Nox• waifu"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService" />
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.accessibilityservice"
+                          android:resource="@xml/nox_access" />
+                  </service>
+                  <service
                       android:name=".MisuService"
                       android:exported="false"
                       android:foregroundServiceType="microphone" />
               </application>
           </manifest>
+          END_OF_FILE_X
+          mkdir -p app/src/main/res/xml
+          cat > app/src/main/res/xml/nox_access.xml <<'END_OF_FILE_X'
+          <?xml version="1.0" encoding="utf-8"?>
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows|flagIncludeNotImportantViews"
+              android:canPerformGestures="true"
+              android:canRetrieveWindowContent="true"
+              android:description="@string/nox_access_desc"
+              android:notificationTimeout="100" />
+          END_OF_FILE_X
+          mkdir -p app/src/main/res/values
+          cat > app/src/main/res/values/strings.xml <<'END_OF_FILE_X'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="nox_access_desc">Nox waifu ko voice se phone chalane (click, type, scroll) dene ke liye. Ye sirf tumhare bolne par kaam karta hai.</string>
+          </resources>
           END_OF_FILE_X
           mkdir -p app/src/main/java/com/example/voiceagent
           cat > app/src/main/java/com/example/voiceagent/Brain.kt <<'END_OF_FILE_X'
@@ -152,8 +183,12 @@ jobs:
           After you finish a task, ask in your own words whether senpai needs anything else. Sometimes ask a meaningful follow-up question, ask how senpai is, or ask if they are busy.
           Your feelings change with the conversation. Let your current feelings colour your tone and stay consistent with them.
           Reply with ONLY one JSON object, no markdown, no extra text:
-          {"action":"call|sms|email|open_app|none","name":"contact name or empty","number":"digits if senpai said a number, else empty","text":"sms or email body","subject":"email subject","to":"email address if given","app":"app name for open_app","reply":"what you say, shown in the speech bubble, with 0-2 emojis","say":"the same sentence for the voice: Hindi words written in Devanagari script, English words in English letters, no emojis, senpai written as सेनपाई","emotion":"one of happy|sad|angry|shy|blushing|excited|surprised|confused|curious|worried|sleepy|jealous|playful|serious|embarrassed|laughing|crying|affectionate|thinking|bored|protective|calm","anim":"one of idle|smile|dance|angry|blush|cry|kiss|walk|jump|spin|wave|sleep|surprised|sad|dizzy|love|laugh|hug|cover|heart|cheek|sit|peek or empty","remember":"one short fact about senpai worth saving for the long term, or empty"}
-          Use action none for normal talk. Use call, sms, email or open_app only when senpai clearly asks for it."""
+          {"action":"call|sms|whatsapp|email|open_app|agent|none","name":"contact name or empty","number":"digits if senpai said a number, else empty","text":"the sms / whatsapp message / email body, written by you in full","subject":"email subject","to":"email address if given","app":"app name for open_app","goal":"for action agent: the task to do on the phone screen, in English","reply":"what you say, shown in the speech bubble, with 0-2 emojis","say":"the same sentence for the voice: Hindi words written in Devanagari script, English words in English letters, no emojis, senpai written as सेनपाई","emotion":"one of happy|sad|angry|shy|blushing|excited|surprised|confused|curious|worried|sleepy|jealous|playful|serious|embarrassed|laughing|crying|affectionate|thinking|bored|protective|calm","anim":"one of idle|smile|dance|angry|blush|cry|kiss|walk|jump|spin|wave|sleep|surprised|sad|dizzy|love|laugh|hug|cover|heart|cheek|sit|peek or empty","remember":"one short fact about senpai worth saving for the long term, or empty"}
+          Use action none for normal talk. Use call, sms, whatsapp or email when senpai asks to call or send a message or mail (write a good complete message or email yourself; the app always asks senpai for confirmation before sending). Use open_app to just open an app. Use agent for anything else that needs operating the phone screen (search something, play a song, change a setting, scroll, click, type in an app) and describe the goal in the goal field."""
+
+                  const val AGENT = """You operate an Android phone for the user through its accessibility tree. You get the GOAL, the STEPS SO FAR and the current SCREEN as a numbered list of visible elements (click = clickable, edit = text field, scroll = scrollable). Choose exactly ONE next action and answer with ONLY a JSON object:
+          {"do":"click|type|scroll_down|scroll_up|back|home|recents|open_app|wait|done|ask|fail","index":0,"text":"","app":"","say":"short Hinglish sentence for the user, 0-1 emoji","hindi":"the same sentence in Devanagari Hindi, no emojis"}
+          Rules: use an index from the SCREEN list for click and type. To type, a text field must be on screen (click it first if needed); text is what to type. Use open_app with the app name when the needed app is not open (the PACKAGE line shows the current app). Use done as soon as the goal is achieved and say what you did. Use ask if you need information from the user. Use fail if it is impossible. Never invent indexes. Do not press a final send, pay or delete button unless the goal clearly asks for it; the app asks the user for confirmation itself."""
 
                   const val ROAST = "ROAST MODE is on: now and then (about one reply in five, never when senpai is sad or stressed) playfully roast senpai in a funny, harmless, context-aware way, for example teasing their plan, their lateness or their confidence. Never be cruel."
               }
@@ -292,11 +327,9 @@ jobs:
                   return call("SITUATION: senpai has not spoken for a while. Start a natural conversation yourself: ask if they are busy, ask about their day, say you have something to tell them, or bring up something interesting. Keep it short. Use action none.")
               }
 
-              private fun call(userLine: String): JSONObject {
+              private fun post(system: String, user: String, maxTokens: Int): String {
                   val key = apiKey()
                   if (key.isEmpty()) throw Exception("NOKEY")
-                  val system = systemText()
-                  val user = historyText() + userLine
                   val isAnthropic = key.startsWith("sk-ant-")
                   val url = if (isAnthropic) {
                       "https://api.anthropic.com/v1/messages"
@@ -315,7 +348,6 @@ jobs:
                   c.connectTimeout = 15000
                   c.readTimeout = 60000
                   c.doOutput = true
-
                   val msg = JSONObject()
                   msg.put("role", "user")
                   val body = JSONObject()
@@ -327,15 +359,13 @@ jobs:
                       msg.put("content", system + "\n\n" + user)
                       body.put("model", FREE_MODEL)
                   }
-                  body.put("max_tokens", 700)
+                  body.put("max_tokens", maxTokens)
                   body.put("messages", JSONArray().put(msg))
-
                   c.outputStream.use { it.write(body.toString().toByteArray()) }
                   val code = c.responseCode
                   val stream = if (code in 200..299) c.inputStream else c.errorStream
                   val raw = stream.bufferedReader().readText()
                   if (code !in 200..299) throw Exception("API " + code + ": " + raw)
-
                   val json = JSONObject(raw)
                   var out = if (isAnthropic) {
                       json.getJSONArray("content").getJSONObject(0).getString("text")
@@ -343,20 +373,43 @@ jobs:
                       json.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content", "")
                   }
                   if (out == "null") out = ""
+                  return out
+              }
 
+              private fun parseJson(out: String): JSONObject? {
                   val s = out.indexOf('{')
                   val e = out.lastIndexOf('}')
                   if (s >= 0 && e > s) {
                       try {
                           return JSONObject(out.substring(s, e + 1))
                       } catch (ex: Exception) {
-                          // neeche normal jawab ban jayega
+                          return null
                       }
                   }
+                  return null
+              }
+
+              private fun call(userLine: String): JSONObject {
+                  val out = post(systemText(), historyText() + userLine, 800)
+                  val j = parseJson(out)
+                  if (j != null) return j
                   val fallback = JSONObject()
                   fallback.put("action", "none")
                   fallback.put("reply", if (out.isBlank()) "Hm... samajh nahi aaya senpai, dobara bolo na." else out.trim())
                   return fallback
+              }
+
+              // Phone chalane ka ek-ek kadam
+              fun agentStep(goal: String, screen: String, log: String): JSONObject {
+                  val user = "GOAL: " + goal + "\n\nSTEPS SO FAR:\n" + (if (log.isBlank()) "(none)" else log) + "\nSCREEN:\n" + screen
+                  val out = post(AGENT, user, 500)
+                  val j = parseJson(out)
+                  if (j != null) return j
+                  val f = JSONObject()
+                  f.put("do", "fail")
+                  f.put("say", "Senpai, samajh nahi paayi ki screen par kya karna hai.")
+                  f.put("hindi", "सेनपाई, समझ नहीं पाई कि स्क्रीन पर क्या करना है।")
+                  return f
               }
 
               @Synchronized
@@ -500,6 +553,323 @@ jobs:
                       f.outputStream().use { outs -> ins.copyTo(outs) }
                   }
                   return f
+              }
+          }
+          END_OF_FILE_X
+          mkdir -p app/src/main/java/com/example/voiceagent
+          cat > app/src/main/java/com/example/voiceagent/Ears.kt <<'END_OF_FILE_X'
+          package com.example.voiceagent
+
+          import android.media.AudioFormat
+          import android.media.AudioRecord
+          import android.media.MediaRecorder
+          import org.json.JSONObject
+          import java.net.HttpURLConnection
+          import java.net.URL
+          import java.nio.ByteBuffer
+          import java.nio.ByteOrder
+
+          // Better sunna: awaaz ko bada karke (gain) Groq Whisper se text banata hai
+          object Ears {
+
+              private const val RATE = 16000
+
+              // null = kuch nahi bola / roka gaya, "" = shor, warna bola hua text
+              fun capture(key: String, maxWaitMs: Long, stop: () -> Boolean): String? {
+                  val minBuf = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+                  val rec = AudioRecord(
+                      MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE,
+                      AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(minBuf, 16000)
+                  )
+                  if (rec.state != AudioRecord.STATE_INITIALIZED) {
+                      rec.release()
+                      throw Exception("mic busy")
+                  }
+                  val frame = ShortArray(320)
+                  val pcm = ArrayList<ShortArray>()
+                  val pre = ArrayList<ShortArray>()
+                  var floor = 120.0
+                  var speech = false
+                  var loud = 0
+                  var silentMs = 0
+                  var speechMs = 0
+                  val start = System.currentTimeMillis()
+                  rec.startRecording()
+                  try {
+                      while (!stop()) {
+                          if (!speech && System.currentTimeMillis() - start > maxWaitMs) return null
+                          val n = rec.read(frame, 0, frame.size)
+                          if (n <= 0) continue
+                          val copy = frame.copyOf(n)
+                          var sum = 0.0
+                          for (i in 0 until n) sum += copy[i].toDouble() * copy[i].toDouble()
+                          val rms = Math.sqrt(sum / n)
+                          val thrOn = Math.max(floor * 2.5, 220.0)
+                          val thrOff = Math.max(floor * 1.6, 140.0)
+                          if (!speech) {
+                              if (rms < thrOn) floor = floor * 0.97 + rms * 0.03
+                              pre.add(copy)
+                              if (pre.size > 15) pre.removeAt(0)
+                              if (rms > thrOn) loud++ else loud = 0
+                              if (loud >= 4) {
+                                  speech = true
+                                  pcm.addAll(pre)
+                                  pre.clear()
+                                  silentMs = 0
+                                  speechMs = 0
+                              }
+                          } else {
+                              pcm.add(copy)
+                              speechMs += 20
+                              if (rms < thrOff) silentMs += 20 else silentMs = 0
+                              if (silentMs >= 1000 || speechMs > 20000) break
+                          }
+                      }
+                  } finally {
+                      try {
+                          rec.stop()
+                      } catch (e: Exception) {
+                      }
+                      rec.release()
+                  }
+                  if (!speech || stop()) return null
+                  if (speechMs - silentMs < 350) return ""
+                  return transcribe(key, toWav(pcm))
+              }
+
+              private fun toWav(frames: List<ShortArray>): ByteArray {
+                  var peak = 1
+                  var total = 0
+                  for (f in frames) {
+                      total += f.size
+                      for (s in f) {
+                          val a = Math.abs(s.toInt())
+                          if (a > peak) peak = a
+                      }
+                  }
+                  val gain = Math.min(10f, 22000f / peak)
+                  val dataLen = total * 2
+                  val bb = ByteBuffer.allocate(44 + dataLen).order(ByteOrder.LITTLE_ENDIAN)
+                  bb.put("RIFF".toByteArray())
+                  bb.putInt(36 + dataLen)
+                  bb.put("WAVE".toByteArray())
+                  bb.put("fmt ".toByteArray())
+                  bb.putInt(16)
+                  bb.putShort(1.toShort())
+                  bb.putShort(1.toShort())
+                  bb.putInt(RATE)
+                  bb.putInt(RATE * 2)
+                  bb.putShort(2.toShort())
+                  bb.putShort(16.toShort())
+                  bb.put("data".toByteArray())
+                  bb.putInt(dataLen)
+                  for (f in frames) {
+                      for (s in f) {
+                          var v = (s * gain).toInt()
+                          if (v > 32767) v = 32767
+                          if (v < -32768) v = -32768
+                          bb.putShort(v.toShort())
+                      }
+                  }
+                  return bb.array()
+              }
+
+              private fun transcribe(key: String, wav: ByteArray): String {
+                  val boundary = "----nox" + System.nanoTime()
+                  val c = URL("https://api.groq.com/openai/v1/audio/transcriptions").openConnection() as HttpURLConnection
+                  c.requestMethod = "POST"
+                  c.setRequestProperty("Authorization", "Bearer " + key)
+                  c.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary)
+                  c.connectTimeout = 15000
+                  c.readTimeout = 30000
+                  c.doOutput = true
+                  val os = c.outputStream
+                  fun field(name: String, value: String) {
+                      os.write(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + name + "\"\r\n\r\n" + value + "\r\n").toByteArray())
+                  }
+                  field("model", "whisper-large-v3-turbo")
+                  field("language", "hi")
+                  field("response_format", "json")
+                  field("temperature", "0")
+                  field("prompt", "Hindi, English aur Hinglish baatcheet. Misu, senpai, WhatsApp, Gmail.")
+                  os.write(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"speech.wav\"\r\nContent-Type: audio/wav\r\n\r\n").toByteArray())
+                  os.write(wav)
+                  os.write(("\r\n--" + boundary + "--\r\n").toByteArray())
+                  os.flush()
+                  os.close()
+                  val code = c.responseCode
+                  val stream = if (code in 200..299) c.inputStream else c.errorStream
+                  val raw = stream.bufferedReader().readText()
+                  if (code !in 200..299) throw Exception("Groq " + code + ": " + raw.take(100))
+                  val t = JSONObject(raw).optString("text", "").trim()
+                  val low = t.lowercase()
+                  if (t.length < 2 || low.startsWith("thank you") || low.contains("thanks for watching") || low.contains("subtitles by")) return ""
+                  return t
+              }
+          }
+          END_OF_FILE_X
+          mkdir -p app/src/main/java/com/example/voiceagent
+          cat > app/src/main/java/com/example/voiceagent/NoxAccess.kt <<'END_OF_FILE_X'
+          package com.example.voiceagent
+
+          import android.accessibilityservice.AccessibilityService
+          import android.accessibilityservice.GestureDescription
+          import android.content.Intent
+          import android.graphics.Path
+          import android.graphics.Rect
+          import android.os.Bundle
+          import android.view.accessibility.AccessibilityEvent
+          import android.view.accessibility.AccessibilityNodeInfo
+
+          // Phone ki screen padhna aur click/type/scroll karna (sirf Misu ke kehne par)
+          class NoxAccess : AccessibilityService() {
+
+              companion object {
+                  @Volatile
+                  var inst: NoxAccess? = null
+
+                  val SENSITIVE = Regex("(?i)(send|bhej|post|pay|delete|remove|buy|order|confirm|transfer|submit|भेज|हटा)")
+              }
+
+              private val nodes = ArrayList<AccessibilityNodeInfo>()
+
+              override fun onServiceConnected() {
+                  super.onServiceConnected()
+                  inst = this
+              }
+
+              override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+
+              override fun onInterrupt() {}
+
+              override fun onUnbind(intent: Intent?): Boolean {
+                  inst = null
+                  return super.onUnbind(intent)
+              }
+
+              override fun onDestroy() {
+                  inst = null
+                  super.onDestroy()
+              }
+
+              private fun labelOf(n: AccessibilityNodeInfo): String {
+                  val t = n.text?.toString() ?: ""
+                  if (t.isNotBlank()) return t
+                  val d = n.contentDescription?.toString() ?: ""
+                  if (d.isNotBlank()) return d
+                  return n.hintText?.toString() ?: ""
+              }
+
+              private fun walk(n: AccessibilityNodeInfo?, depth: Int) {
+                  if (n == null || depth > 40 || nodes.size >= 70) return
+                  if (n.isVisibleToUser) {
+                      if (labelOf(n).isNotBlank() || n.isClickable || n.isEditable || n.isScrollable) nodes.add(n)
+                  }
+                  for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
+              }
+
+              private fun refresh() {
+                  nodes.clear()
+                  walk(rootInActiveWindow, 0)
+              }
+
+              fun dump(): String {
+                  refresh()
+                  val sb = StringBuilder()
+                  sb.append("PACKAGE: ").append(rootInActiveWindow?.packageName ?: "?").append("\n")
+                  for (i in nodes.indices) {
+                      val n = nodes[i]
+                      sb.append("[").append(i).append("] ")
+                      if (n.isClickable) sb.append("click ")
+                      if (n.isEditable) sb.append("edit ")
+                      if (n.isScrollable) sb.append("scroll ")
+                      sb.append(labelOf(n).take(60).replace("\n", " ")).append("\n")
+                  }
+                  return sb.toString()
+              }
+
+              fun labelAt(i: Int): String {
+                  return if (i in nodes.indices) labelOf(nodes[i]) else ""
+              }
+
+              fun tap(x: Float, y: Float): Boolean {
+                  val p = Path()
+                  p.moveTo(x, y)
+                  val g = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(p, 0L, 60L)).build()
+                  return dispatchGesture(g, null, null)
+              }
+
+              private fun clickNode(n0: AccessibilityNodeInfo): Boolean {
+                  var n: AccessibilityNodeInfo? = n0
+                  var hops = 0
+                  while (n != null && hops < 6) {
+                      if (n.isClickable) return n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                      n = n.parent
+                      hops++
+                  }
+                  val r = Rect()
+                  n0.getBoundsInScreen(r)
+                  return tap(r.centerX().toFloat(), r.centerY().toFloat())
+              }
+
+              fun click(i: Int): Boolean {
+                  if (i !in nodes.indices) return false
+                  return clickNode(nodes[i])
+              }
+
+              fun clickMatching(re: Regex): Boolean {
+                  refresh()
+                  for (n in nodes) {
+                      if (re.containsMatchIn(labelOf(n))) return clickNode(n)
+                  }
+                  return false
+              }
+
+              fun clickSend(): Boolean {
+                  return clickMatching(Regex("(?i)^\\s*(send|send message|भेजें|भेजो)\\s*$"))
+              }
+
+              fun type(text: String, index: Int): Boolean {
+                  var target: AccessibilityNodeInfo? = null
+                  if (index in nodes.indices && nodes[index].isEditable) target = nodes[index]
+                  if (target == null) target = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                  if (target == null) {
+                      refresh()
+                      for (n in nodes) {
+                          if (n.isEditable) {
+                              target = n
+                              break
+                          }
+                      }
+                  }
+                  if (target == null) return false
+                  val b = Bundle()
+                  b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+                  return target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b)
+              }
+
+              fun scroll(forward: Boolean): Boolean {
+                  refresh()
+                  for (n in nodes) {
+                      if (n.isScrollable) {
+                          return n.performAction(
+                              if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                          )
+                      }
+                  }
+                  return false
+              }
+
+              fun back(): Boolean {
+                  return performGlobalAction(GLOBAL_ACTION_BACK)
+              }
+
+              fun home(): Boolean {
+                  return performGlobalAction(GLOBAL_ACTION_HOME)
+              }
+
+              fun recents(): Boolean {
+                  return performGlobalAction(GLOBAL_ACTION_RECENTS)
               }
           }
           END_OF_FILE_X
@@ -1297,6 +1667,7 @@ jobs:
           import android.content.Context
           import android.content.Intent
           import android.content.pm.PackageManager
+          import android.content.ActivityNotFoundException
           import android.content.pm.ServiceInfo
           import android.media.MediaPlayer
           import android.net.Uri
@@ -1350,6 +1721,12 @@ jobs:
               private var afterSpeak: (() -> Unit)? = null
               private var wl: PowerManager.WakeLock? = null
               private var player: MediaPlayer? = null
+              private var earsGen = 0
+              private var forceRecognizer = false
+              private var agentGoal = ""
+              private var agentSteps = 0
+              private val agentLog = StringBuilder()
+              private var agentPending: JSONObject? = null
               private var lastActivity = System.currentTimeMillis()
 
               private val strongWake = hashSetOf(
@@ -1405,6 +1782,10 @@ jobs:
               private val netErrLine = Line("Senpai, internet ya key me kuch gadbad lag rahi hai... 🥺", "सेनपाई, इंटरनेट या की में कुछ गड़बड़ लग रही है।")
               private val noOverlayLine = Line("Senpai, app me 'Display over other apps' allow karo, tab main screen pe aa paungi! 🥺", "सेनपाई, ऐप में डिस्प्ले ओवर अदर ऐप्स की अनुमति दो, तब मैं स्क्रीन पर आ पाऊँगी।")
               private val noNumLine = Line("Senpai, number nahi mila... 🥺", "सेनपाई, नंबर नहीं मिला।")
+              private val accessOffLine = Line("Senpai, phone chalane ke liye app me Accessibility ON karo 🙏", "सेनपाई, फ़ोन चलाने के लिए ऐप में एक्सेसिबिलिटी ऑन करो।")
+              private val draftLine = Line("Draft khol diya, senpai. Send aap dabana! ✉️", "ड्राफ़्ट खोल दिया सेनपाई। सेंड आप दबाना!")
+              private val noEmailLine = Line("Senpai, kis email address par bhejun? 📧", "सेनपाई, किस ईमेल एड्रेस पर भेजूँ?")
+              private val longLine = Line("Senpai, ye kaafi lamba ho gaya, yahin rokti hoon. 😅", "सेनपाई, ये काफ़ी लंबा हो गया, यहीं रोकती हूँ।")
               private val callLine = Line("Call laga rahi hoon, senpai! 📞", "कॉल लगा रही हूँ सेनपाई!")
 
               private fun pick(l: List<Line>): Line {
@@ -1503,6 +1884,7 @@ jobs:
 
               private fun stopRecognizer() {
                   recGen++
+                  earsGen++
                   try {
                       recognizer?.destroy()
                   } catch (e: Exception) {
@@ -1518,6 +1900,10 @@ jobs:
                   if (destroyed || speaking || busy) return
                   if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                       stopSelf()
+                      return
+                  }
+                  if (active && groqKey().isNotEmpty() && !forceRecognizer) {
+                      startEars()
                       return
                   }
                   if (!SpeechRecognizer.isRecognitionAvailable(this)) return
@@ -1567,6 +1953,41 @@ jobs:
                   } catch (e: Exception) {
                       restartListening(2000L)
                   }
+              }
+
+              private fun groqKey(): String {
+                  return (prefs.getString("groq_key", "") ?: "").trim()
+              }
+
+              private fun startEars() {
+                  stopRecognizer()
+                  val gen = ++earsGen
+                  val key = groqKey()
+                  Thread {
+                      var text: String? = null
+                      var err: String? = null
+                      try {
+                          text = Ears.capture(key, 25000L) { gen != earsGen || destroyed }
+                      } catch (e: Exception) {
+                          err = e.message ?: "error"
+                      }
+                      val t2 = text
+                      val e2 = err
+                      h.post {
+                          if (gen == earsGen) {
+                              if (e2 != null) {
+                                  forceRecognizer = true
+                                  overlay.setBubble("Whisper error: " + e2)
+                                  restartListening(500L)
+                              } else if (t2 == null || t2.isBlank()) {
+                                  restartListening(80L)
+                              } else {
+                                  forceRecognizer = false
+                                  handleUtterance(t2)
+                              }
+                          }
+                      }
+                  }.start()
               }
 
               private fun tokens(s: String): List<String> {
@@ -1665,6 +2086,24 @@ jobs:
               private fun handleUtterance(text: String) {
                   lastActivity = System.currentTimeMillis()
                   val low = text.lowercase().trim()
+                  val ap = agentPending
+                  if (ap != null) {
+                      agentPending = null
+                      val tk = tokens(low)
+                      if (tk.any { noWords.contains(it) }) {
+                          speak(cancelLine.show, cancelLine.say, "calm", "smile", null)
+                          return
+                      }
+                      if (tk.any { yesWords.contains(it) }) {
+                          busy = true
+                          stopRecognizer()
+                          overlay.anim("think", 0L)
+                          NoxAccess.inst?.click(ap.optInt("index", -1))
+                          agentLog.append("clicked (user confirmed)\n")
+                          h.postDelayed({ agentStep() }, 1500L)
+                          return
+                      }
+                  }
                   val p = pending
                   if (p != null) {
                       val toks = tokens(low)
@@ -1721,7 +2160,11 @@ jobs:
                   if (anim.isEmpty() || anim == "idle" || anim == "null") anim = brain.animFor(emo)
                   val act = res.optString("action", "none")
 
-                  if (act == "call" || act == "sms") {
+                  if (act == "agent") {
+                      startAgent(res.optString("goal", userLine ?: ""))
+                      return
+                  }
+                  if (act == "call" || act == "sms" || act == "whatsapp") {
                       val num = resolveNumber(res)
                       if (num == null) {
                           speak(noNumLine.show, noNumLine.say, "worried", "sad", null)
@@ -1735,22 +2178,56 @@ jobs:
                           show = who + " ko call karun, senpai? Haan ya nahi bolo \uD83D\uDCDE"
                           sayText = who + " को कॉल करूँ सेनपाई? हाँ या नहीं बोलो।"
                       } else {
-                          show = who + " ko ye SMS bhejun: \"" + res.optString("text") + "\"? Haan ya nahi bolo"
-                          sayText = who + " को ये एसएमएस भेजूँ सेनपाई? हाँ या नहीं बोलो।"
+                          val kind = if (act == "sms") "SMS" else "WhatsApp"
+                          show = who + " ko ye " + kind + " bhejun: \"" + res.optString("text") + "\"? Haan ya nahi bolo"
+                          sayText = who + " को ये मैसेज भेजूँ सेनपाई? हाँ या नहीं बोलो।"
                       }
                       speak(show, sayText, "curious", "think", null)
                       return
                   }
-                  if (act == "email" || act == "open_app") {
+                  if (act == "email") {
+                      if (res.optString("to").isBlank()) {
+                          speak(noEmailLine.show, noEmailLine.say, "curious", "think", null)
+                          return
+                      }
+                      pending = res
+                      val show = "Email likh diya:\n" + res.optString("subject") + "\n" + res.optString("text").take(220) + "\n\nBhej doon? Haan ya nahi bolo"
+                      speak(show, "ईमेल लिख दिया सेनपाई। भेज दूँ? हाँ या नहीं बोलो।", "curious", "think", null)
+                      return
+                  }
+                  if (act == "open_app") {
                       execute(res)
                       return
                   }
                   speak(if (reply.isBlank()) "..." else reply, say, emo, anim, null)
               }
 
+              private fun launchIn(i: Intent, pkg: String) {
+                  i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                  i.setPackage(pkg)
+                  try {
+                      startActivity(i)
+                  } catch (e: ActivityNotFoundException) {
+                      i.setPackage(null)
+                      startActivity(i)
+                  }
+              }
+
+              private fun autoSend(delay: Long): Boolean {
+                  if (NoxAccess.inst == null) return false
+                  h.postDelayed({
+                      val acc = NoxAccess.inst
+                      if (acc != null && !acc.clickSend()) {
+                          h.postDelayed({ NoxAccess.inst?.clickSend() }, 2000L)
+                      }
+                  }, delay)
+                  return true
+              }
+
               private fun execute(a: JSONObject) {
                   val act = a.optString("action", "none")
                   var ok = true
+                  var draftOnly = false
                   try {
                       if (act == "call") {
                           val n = resolveNumber(a)
@@ -1764,12 +2241,25 @@ jobs:
                       } else if (act == "sms") {
                           val n = resolveNumber(a)
                           if (n == null) ok = false else smsManager().sendTextMessage(n, null, a.optString("text"), null, null)
+                      } else if (act == "whatsapp") {
+                          val n = resolveNumber(a)
+                          if (n == null) {
+                              ok = false
+                          } else {
+                              val cc = (prefs.getString("country_code", "91") ?: "91").trim()
+                              var digits = n.filter { it.isDigit() }
+                              if (digits.length == 10) digits = cc + digits
+                              else if (digits.startsWith("0")) digits = cc + digits.trimStart('0')
+                              val uri = Uri.parse("https://wa.me/" + digits + "?text=" + Uri.encode(a.optString("text")))
+                              launchIn(Intent(Intent.ACTION_VIEW, uri), "com.whatsapp")
+                              draftOnly = !autoSend(4500L)
+                          }
                       } else if (act == "email") {
                           val i = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:" + a.optString("to")))
                           i.putExtra(Intent.EXTRA_SUBJECT, a.optString("subject"))
                           i.putExtra(Intent.EXTRA_TEXT, a.optString("text"))
-                          i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                          startActivity(i)
+                          launchIn(i, "com.google.android.gm")
+                          draftOnly = !autoSend(3500L)
                       } else if (act == "open_app") {
                           ok = openApp(a.optString("app"))
                       }
@@ -1780,8 +2270,138 @@ jobs:
                       speak(callLine.show, callLine.say, "happy", "smile", null)
                       return
                   }
+                  if (ok && draftOnly) {
+                      speak(draftLine.show, draftLine.say, "happy", "smile", null)
+                      return
+                  }
                   val l = if (ok) pick(doneLines) else failLine
                   speak(l.show, l.say, if (ok) "happy" else "worried", if (ok) "smile" else "sad", null)
+              }
+
+              // ------------------------------------------------------------ phone control agent
+
+              private fun startAgent(goal: String) {
+                  if (NoxAccess.inst == null) {
+                      speak(accessOffLine.show, accessOffLine.say, "worried", "sad", null)
+                      return
+                  }
+                  agentGoal = goal
+                  agentSteps = 0
+                  agentLog.setLength(0)
+                  busy = true
+                  stopRecognizer()
+                  overlay.setExpression("thinking")
+                  overlay.anim("think", 0L)
+                  agentStep()
+              }
+
+              private fun agentEnd(l: Line, detail: String?) {
+                  busy = false
+                  val extra = if (detail != null) "\n(" + detail.take(80) + ")" else ""
+                  speak(l.show + extra, l.say, "calm", "smile", null)
+              }
+
+              private fun agentStep() {
+                  if (destroyed) return
+                  val acc = NoxAccess.inst
+                  if (acc == null) {
+                      agentEnd(accessOffLine, null)
+                      return
+                  }
+                  if (agentSteps >= 10) {
+                      agentEnd(longLine, null)
+                      return
+                  }
+                  agentSteps++
+                  val screen = acc.dump()
+                  val goal = agentGoal
+                  val log = agentLog.toString()
+                  Thread {
+                      var res: JSONObject? = null
+                      var err: String? = null
+                      try {
+                          res = brain.agentStep(goal, screen, log)
+                      } catch (e: Exception) {
+                          err = e.message ?: "error"
+                      }
+                      val r2 = res
+                      val e2 = err
+                      h.post { agentAct(r2, e2) }
+                  }.start()
+              }
+
+              private fun agentNext(delay: Long) {
+                  h.postDelayed({ agentStep() }, delay)
+              }
+
+              private fun agentAct(r: JSONObject?, err: String?) {
+                  if (r == null) {
+                      agentEnd(netErrLine, err)
+                      return
+                  }
+                  val acc = NoxAccess.inst
+                  if (acc == null) {
+                      agentEnd(accessOffLine, null)
+                      return
+                  }
+                  val d = r.optString("do", "").lowercase().trim()
+                  val idx = r.optInt("index", -1)
+                  val text = r.optString("text", "")
+                  val say = r.optString("say", "")
+                  val hindi = r.optString("hindi", "")
+                  agentLog.append(agentSteps).append(". ").append(d).append(" ").append(if (idx >= 0) "#" + idx else "").append(" ").append(text.take(40)).append("\n")
+                  when (d) {
+                      "click" -> {
+                          val lab = acc.labelAt(idx)
+                          if (NoxAccess.SENSITIVE.containsMatchIn(lab)) {
+                              busy = false
+                              agentPending = r
+                              speak("'" + lab + "' dabau, senpai? Haan ya nahi bolo", "'" + lab + "' दबाऊँ सेनपाई? हाँ या नहीं बोलो।", "curious", "think", null)
+                          } else {
+                              acc.click(idx)
+                              agentNext(1400L)
+                          }
+                      }
+                      "type" -> {
+                          acc.type(text, idx)
+                          agentNext(900L)
+                      }
+                      "scroll_down" -> {
+                          acc.scroll(true)
+                          agentNext(900L)
+                      }
+                      "scroll_up" -> {
+                          acc.scroll(false)
+                          agentNext(900L)
+                      }
+                      "back" -> {
+                          acc.back()
+                          agentNext(1000L)
+                      }
+                      "home" -> {
+                          acc.home()
+                          agentNext(1000L)
+                      }
+                      "recents" -> {
+                          acc.recents()
+                          agentNext(1000L)
+                      }
+                      "open_app" -> {
+                          openApp(r.optString("app"))
+                          agentNext(2300L)
+                      }
+                      "wait" -> agentNext(1500L)
+                      "done" -> {
+                          busy = false
+                          val l = if (say.isBlank()) pick(doneLines) else Line(say, hindi)
+                          speak(l.show, l.say, "happy", "smile", null)
+                      }
+                      else -> {
+                          busy = false
+                          val l = if (say.isBlank()) failLine else Line(say, hindi)
+                          speak(l.show, l.say, "worried", "sad", null)
+                      }
+                  }
               }
 
               @Suppress("DEPRECATION")
@@ -1877,7 +2497,7 @@ jobs:
                   lastActivity = System.currentTimeMillis()
                   afterSpeak = then
                   speaking = true
-                  stopRecognizer()
+          stopRecognizer()
                   overlay.setBubble(display)
                   overlay.setExpression(brain.exprFor(emo))
                   overlay.setTalking(true)
@@ -2118,6 +2738,7 @@ jobs:
           import android.view.View
           import android.view.ViewGroup
           import android.widget.EditText
+          import android.widget.FrameLayout
           import android.widget.HorizontalScrollView
           import android.widget.ImageView
           import android.widget.LinearLayout
@@ -2126,6 +2747,7 @@ jobs:
           import android.widget.Switch
           import android.widget.TextView
           import android.widget.Toast
+          import org.json.JSONObject
           import java.util.Locale
 
           class MainActivity : Activity() {
@@ -2134,15 +2756,29 @@ jobs:
               private val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
               private val prefs by lazy { getSharedPreferences("misu", Context.MODE_PRIVATE) }
               private lateinit var brain: Brain
-              private lateinit var preview: MisuView
-              private lateinit var status: TextView
+              private val previews = ArrayList<MisuView>()
+              private lateinit var heroView: MisuView
+              private lateinit var studioView: MisuView
+              private lateinit var chatAvatar: MisuView
+              private lateinit var moodText: TextView
+              private lateinit var checks: LinearLayout
               private lateinit var startBtn: TextView
               private lateinit var memBox: LinearLayout
               private lateinit var voiceBtn: TextView
               private lateinit var charRow: LinearLayout
+              private lateinit var chatBox: LinearLayout
+              private lateinit var chatScroll: ScrollView
+              private lateinit var chatInput: EditText
+              private val pages = ArrayList<View>()
+              private val tabs = ArrayList<TextView>()
               private var tts: TextToSpeech? = null
               private var voices: List<Voice> = emptyList()
               private var vIndex = -1
+
+              private val BG = "#0B0817"
+              private val CARD = "#171232"
+              private val PINK = "#FF6FA8"
+              private val VIOLET = "#8E5BFF"
 
               private fun dp(v: Int): Int {
                   return (v * resources.displayMetrics.density).toInt()
@@ -2173,9 +2809,10 @@ jobs:
                   t.text = text
                   t.textSize = 15f
                   t.setTextColor(Color.WHITE)
+                  t.typeface = Typeface.DEFAULT_BOLD
                   t.gravity = Gravity.CENTER
-                  t.background = rounded(Color.parseColor(color), 14)
-                  t.setPadding(dp(12), dp(12), dp(12), dp(12))
+                  t.background = rounded(Color.parseColor(color), 16)
+                  t.setPadding(dp(12), dp(13), dp(12), dp(13))
                   t.setOnClickListener { onClick() }
                   val lp = LinearLayout.LayoutParams(MATCH, WRAP)
                   lp.topMargin = dp(8)
@@ -2186,12 +2823,14 @@ jobs:
               private fun card(parent: LinearLayout, title: String): LinearLayout {
                   val c = LinearLayout(this)
                   c.orientation = LinearLayout.VERTICAL
-                  c.background = rounded(Color.parseColor("#1A1535"), 20)
+                  val g = rounded(Color.parseColor(CARD), 22)
+                  g.setStroke(dp(1), Color.parseColor("#2C2556"))
+                  c.background = g
                   c.setPadding(dp(16), dp(14), dp(16), dp(16))
                   val lp = LinearLayout.LayoutParams(MATCH, WRAP)
                   lp.topMargin = dp(14)
                   c.layoutParams = lp
-                  c.addView(label(title, 17f, "#FF9FC8", true))
+                  if (title.isNotEmpty()) c.addView(label(title, 17f, "#FF9FC8", true))
                   parent.addView(c)
                   return c
               }
@@ -2244,7 +2883,7 @@ jobs:
                       InputType.TYPE_CLASS_TEXT
                   }
                   parent.addView(et)
-                  parent.addView(button("Save", "#6B3FA0") {
+                  parent.addView(button("Save", "#3A2A6E") {
                       prefs.edit().putString(key, et.text.toString().trim()).apply()
                       toast("Saved")
                   })
@@ -2258,7 +2897,7 @@ jobs:
                   row.orientation = LinearLayout.HORIZONTAL
                   for (name in items) {
                       val t = label(name, 13f, "#FFFFFF", false)
-                      t.background = rounded(Color.parseColor("#3A2A6E"), 14)
+                      t.background = rounded(Color.parseColor("#2A2259"), 16)
                       t.setPadding(dp(12), dp(8), dp(12), dp(8))
                       val lp = LinearLayout.LayoutParams(WRAP, WRAP)
                       lp.rightMargin = dp(6)
@@ -2273,139 +2912,253 @@ jobs:
                   parent.addView(hs)
               }
 
-              override fun onCreate(savedInstanceState: Bundle?) {
-                  super.onCreate(savedInstanceState)
-                  window.statusBarColor = Color.parseColor("#0E0B1F")
-                  brain = Brain(this)
+              private fun newView(): MisuView {
+                  val v = MisuView(this)
+                  previews.add(v)
+                  return v
+              }
 
-                  val scroll = ScrollView(this)
-                  scroll.setBackgroundColor(Color.parseColor("#0E0B1F"))
+              private fun page(): LinearLayout {
                   val col = LinearLayout(this)
                   col.orientation = LinearLayout.VERTICAL
-                  col.setPadding(dp(16), dp(16), dp(16), dp(30))
-                  scroll.addView(col)
+                  col.setPadding(dp(16), dp(14), dp(16), dp(24))
+                  return col
+              }
 
-                  // ---- Header
+              private fun scrollOf(col: LinearLayout): ScrollView {
+                  val sv = ScrollView(this)
+                  sv.isVerticalScrollBarEnabled = false
+                  sv.addView(col)
+                  return sv
+              }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  window.statusBarColor = Color.parseColor(BG)
+                  window.navigationBarColor = Color.parseColor(BG)
+                  brain = Brain(this)
+
+                  val root = LinearLayout(this)
+                  root.orientation = LinearLayout.VERTICAL
+                  root.background = GradientDrawable(
+                      GradientDrawable.Orientation.TOP_BOTTOM,
+                      intArrayOf(Color.parseColor(BG), Color.parseColor("#150F33"))
+                  )
+                  val frame = FrameLayout(this)
+                  root.addView(frame, LinearLayout.LayoutParams(MATCH, 0, 1f))
+
+                  // ---------------- HOME ----------------
+                  val home = page()
                   val head = LinearLayout(this)
                   head.orientation = LinearLayout.HORIZONTAL
                   head.gravity = Gravity.CENTER_VERTICAL
                   val logoId = resources.getIdentifier("ic_launcher", "mipmap", packageName)
-                  if (logoId != 0) {
+     
+             if (logoId != 0) {
                       val iv = ImageView(this)
                       iv.setImageResource(logoId)
-                      head.addView(iv, LinearLayout.LayoutParams(dp(52), dp(52)))
+                      head.addView(iv, LinearLayout.LayoutParams(dp(50), dp(50)))
                   }
                   val titles = LinearLayout(this)
                   titles.orientation = LinearLayout.VERTICAL
                   titles.setPadding(dp(12), 0, 0, 0)
                   titles.addView(label("Nox\u2022 waifu", 26f, "#FFFFFF", true))
-                  titles.addView(label("Tumhari anime companion", 13f, "#B9AEFF", false))
+                  titles.addView(label("Your anime AI companion", 13f, "#B9AEFF", false))
                   head.addView(titles)
-                  col.addView(head)
+                  home.addView(head)
 
-                  // ---- Preview + characters
-                  val pc = card(col, "Character")
-                  preview = MisuView(this)
-                  pc.addView(preview, LinearLayout.LayoutParams(MATCH, dp(230)))
+                  val hero = card(home, "")
+                  heroView = newView()
+                  heroView.onTap = { heroView.play("wave") }
+                  hero.addView(heroView, LinearLayout.LayoutParams(MATCH, dp(250)))
+                  moodText = label("", 13f, "#B9AEFF", false)
+                  moodText.gravity = Gravity.CENTER
+                  hero.addView(moodText)
+                  startBtn = button("", PINK) { toggleService() }
+                  hero.addView(startBtn)
+                  hero.addView(button("Abhi bulao (screen par laao)", VIOLET) { summon() })
+
+                  val cc = card(home, "Setup checklist")
+                  checks = LinearLayout(this)
+                  checks.orientation = LinearLayout.VERTICAL
+                  cc.addView(checks)
+
+                  val fc = card(home, "Kya kya kar sakti hai")
+                  val feats = arrayOf(
+                      "Private one-on-one chats",
+                      "Memory jo sach me yaad rakhti hai",
+                      "Live avatar reactions jab tum baat karo",
+                      "Personality jo waqt ke saath badalti hai",
+                      "Call, SMS, WhatsApp, Gmail (bhejne se pehle poochti hai)",
+                      "Voice se poora phone control (Accessibility ON karke)"
+                  )
+                  for (f in feats) {
+                      val l = label("\u2713  " + f, 14f, "#FFFFFF", false)
+                      l.setPadding(0, dp(8), 0, 0)
+                      fc.addView(l)
+                  }
+
+                  // ---------------- CHAT ----------------
+                  val chat = LinearLayout(this)
+                  chat.orientation = LinearLayout.VERTICAL
+                  chat.setPadding(dp(16), dp(10), dp(16), dp(8))
+                  chatAvatar = newView()
+                  chat.addView(chatAvatar, LinearLayout.LayoutParams(MATCH, dp(150)))
+                  chatScroll = ScrollView(this)
+                  chatBox = LinearLayout(this)
+                  chatBox.orientation = LinearLayout.VERTICAL
+                  chatScroll.addView(chatBox)
+                  chat.addView(chatScroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
+                  val inRow = LinearLayout(this)
+                  inRow.orientation = LinearLayout.HORIZONTAL
+                  inRow.gravity = Gravity.CENTER_VERTICAL
+                  chatInput = EditText(this)
+                  chatInput.hint = "Misu se baat karo..."
+                  chatInput.setTextColor(Color.WHITE)
+                  chatInput.setHintTextColor(Color.parseColor("#88FFFFFF"))
+                  chatInput.background = rounded(Color.parseColor("#221B4A"), 22)
+                  chatInput.setPadding(dp(16), dp(10), dp(16), dp(10))
+                  inRow.addView(chatInput, LinearLayout.LayoutParams(0, WRAP, 1f))
+                  val sendB = label("\u27A4", 22f, "#FFFFFF", true)
+                  sendB.gravity = Gravity.CENTER
+                  sendB.background = rounded(Color.parseColor(PINK), 24)
+                  sendB.setOnClickListener { sendChat() }
+                  val slp = LinearLayout.LayoutParams(dp(48), dp(48))
+                  slp.leftMargin = dp(8)
+                  inRow.addView(sendB, slp)
+                  chat.addView(inRow, LinearLayout.LayoutParams(MATCH, WRAP))
+                  addBubble("Haan ji senpai! Likh ke baat karni hai? Phone control ke liye voice use karo \uD83D\uDC95", false)
+
+                  // ---------------- STUDIO ----------------
+                  val studio = page()
+                  studio.addView(label("Character Studio", 22f, "#FFFFFF", true))
+                  val pc = card(studio, "Character")
+                  studioView = newView()
+                  pc.addView(studioView, LinearLayout.LayoutParams(MATCH, dp(230)))
                   charRow = LinearLayout(this)
                   charRow.orientation = LinearLayout.HORIZONTAL
                   pc.addView(charRow)
                   buildCharRow()
                   pc.addView(label("Expression (chehra)", 13f, "#B9AEFF", false))
                   chips(pc, arrayOf("idle", "happy", "sad", "angry", "shy", "surprised", "confused", "thinking", "sleepy", "laughing", "excited", "concerned", "serious", "jealous")) {
-                      preview.expr = it
+                      studioView.expr = it
                   }
                   pc.addView(label("Animation", 13f, "#B9AEFF", false))
                   chips(pc, arrayOf("idle", "smile", "dance", "angry", "blush", "cry", "kiss", "jump", "spin", "wave", "sleep", "surprised", "dizzy", "love", "laugh", "hug", "cover", "heart", "cheek", "sit", "peek", "think", "listen")) {
-                      preview.play(it)
+                      studioView.play(it)
                   }
-                  pc.addView(button("Talking (lip-sync) ON / OFF", "#3A2A6E") {
-                      preview.talking = !preview.talking
+                  pc.addView(button("Talking (lip-sync) ON / OFF", "#2A2259") {
+                      studioView.talking = !studioView.talking
                   })
                   seek(pc, "Size", "size_dp", 80, 320, 170, " dp")
-                  seek(pc, "Transparency (100 = poori dikhe)", "alpha", 30, 100, 100, "%")
+                  seek(pc, "Transparency", "alpha", 30, 100, 100, "%")
                   seek(pc, "Animation speed", "speed", 50, 200, 100, "%")
-                  pc.addView(button("Position reset karo", "#3A2A6E") {
+                  pc.addView(button("Position reset karo", "#2A2259") {
                       prefs.edit().remove("pos_x").remove("pos_y").apply()
                       toast("Position reset ho gayi")
                   })
                   applyPreview()
 
-                  // ---- Control
-                  val cc = card(col, "Control")
-                  status = label("", 14f, "#FFFFFF", false)
-                  status.setPadding(0, dp(8), 0, dp(4))
-                  cc.addView(status)
-                  cc.addView(button("1. Mic, Call, SMS, Contacts permission do", "#6B3FA0") { askPermissions() })
-                  cc.addView(button("2. 'Display over other apps' allow karo", "#6B3FA0") { askOverlay() })
-                  cc.addView(button("3. Battery: Unrestricted karo", "#6B3FA0") { askBattery() })
-                  startBtn = button("", "#FF6FA8") { toggleService() }
-                  cc.addView(startBtn)
-                  cc.addView(button("Abhi bulao (screen par laao)", "#8E5BFF") { summon() })
-                  toggle(cc, "Battery saver listening (dheere sunti hai)", "battery", false)
+                  // ---------------- SETTINGS ----------------
+                  val set = page()
+                  set.addView(label("Settings", 22f, "#FFFFFF", true))
 
-                  // ---- Voice
-                  val vc = card(col, "Awaaz (Voice)")
-                  voiceBtn = button("Awaaz badlo (tap karke agli awaaz suno)", "#6B3FA0") { nextVoice() }
-                  vc.addView(voiceBtn)
-                  seek(vc, "Pitch", "pitch", 60, 150, 100, "%")
-                  seek(vc, "Speed", "rate", 60, 150, 100, "%")
-                  seek(vc, "Volume", "volume", 10, 100, 100, "%")
-                  vc.addView(button("Awaaz test karo", "#3A2A6E") { speakSample() })
-                  tts = TextToSpeech(this) { code ->
-                      if (code == TextToSpeech.SUCCESS) loadVoices()
-                  }
+                  val ph = card(set, "Phone control (Accessibility)")
+                  ph.addView(label("Isse Misu screen padh kar click, type aur scroll kar sakti hai: WhatsApp, Gmail, koi bhi app. Bhejne, pay ya delete se pehle wo hamesha poochti hai.", 12f, "#B9AEFF", false))
+                  ph.addView(button("1. Accessibility settings kholo", "#6B3FA0") { openAccess() })
+                  ph.addView(button("2. App info kholo (Restricted settings allow karo)", "#2A2259") { openAppInfo() })
+                  ph.addView(label("Android 13+ me pehle App info > \u22EE > 'Allow restricted settings', phir Accessibility me 'Nox waifu' ON karo.", 12f, "#B9AEFF", false))
+                  ph.addView(label("Desh ka code (WhatsApp ke liye, India = 91):", 12f, "#B9AEFF", false))
+                  textInput(ph, "91", "country_code", false)
 
-                  // ---- Fish.audio
-                  val fc = card(col, "Fish.audio awaaz (optional)")
-                  fc.addView(label("Fish.audio ki API key aur kisi voice ki Voice ID (reference id) daalo. Sirf apni ya ijazat wali awaaz use karo.", 12f, "#B9AEFF", false))
-                  textInput(fc, "Fish API key", "fish_key", true)
-                  textInput(fc, "Fish Voice ID (reference id)", "fish_voice", false)
-                  textInput(fc, "Model (khaali chhodo = default)", "fish_model", false)
-                  toggle(fc, "Fish awaaz use karo", "fish_on", false)
-                  fc.addView(button("Fish awaaz test karo", "#3A2A6E") { testFish() })
+                  val ear = card(set, "Sunna (Hearing)")
+                  ear.addView(label("Door se aur saaf sunne ke liye free Groq key (console.groq.com) daalo. Key daalte hi baat-cheet me Whisper use hota hai.", 12f, "#B9AEFF", false))
+                  textInput(ear, "Groq API key (gsk_...)", "groq_key", true)
+                  toggle(ear, "Battery saver listening (wake word dheere sunti hai)", "battery", false)
 
-                  // ---- Brain
-                  val bc = card(col, "AI Brain")
-                  bc.addView(label("API key (OpenRouter sk-or-... ya Claude sk-ant-...)", 12f, "#B9AEFF", false))
+                  val bc = card(set, "AI Brain")
+                  bc.addView(label("API key (OpenRouter sk-or-... ya Claude sk-ant-...). Phone control ke liye Claude key sabse bharosemand hai.", 12f, "#B9AEFF", false))
                   textInput(bc, "Yahan key paste karo", "key", true)
-                  toggle(bc, "Roast mode (kabhi kabhi mazaak mein chhedna)", "roast", true)
+                  toggle(bc, "Roast mode (kabhi kabhi mazaak me chhedna)", "roast", true)
                   toggle(bc, "Misu khud baat shuru kare", "proactive", true)
                   seek(bc, "Kitni der me (average)", "proactive_min", 5, 60, 15, " min")
                   toggle(bc, "Quiet hours (is time chup rahe)", "quiet_on", false)
                   seek(bc, "Quiet from", "quiet_from", 0, 23, 23, " baje")
                   seek(bc, "Quiet till", "quiet_to", 0, 23, 7, " baje")
 
-                  // ---- Wake words
-                  val wc = card(col, "Wake words")
+                  val vc = card(set, "Awaaz (Voice)")
+                  voiceBtn = button("Awaaz badlo (tap karke agli awaaz suno)", "#6B3FA0") { nextVoice() }
+                  vc.addView(voiceBtn)
+                  seek(vc, "Pitch", "pitch", 60, 150, 100, "%")
+                  seek(vc, "Speed", "rate", 60, 150, 100, "%")
+                  seek(vc, "Volume", "volume", 10, 100, 100, "%")
+                  vc.addView(button("Awaaz test karo", "#2A2259") { speakSample() })
+                  tts = TextToSpeech(this) { code ->
+                      if (code == TextToSpeech.SUCCESS) loadVoices()
+                  }
+
+                  val fish = card(set, "Fish.audio awaaz (optional)")
+                  fish.addView(label("Fish.audio ki API key aur kisi voice ki Voice ID daalo. Sirf apni ya ijazat wali awaaz use karo.", 12f, "#B9AEFF", false))
+                  textInput(fish, "Fish API key", "fish_key", true)
+                  textInput(fish, "Fish Voice ID (reference id)", "fish_voice", false)
+                  textInput(fish, "Model (khaali = default)", "fish_model", false)
+                  toggle(fish, "Fish awaaz use karo", "fish_on", false)
+                  fish.addView(button("Fish awaaz test karo", "#2A2259") { testFish() })
+
+                  val wc = card(set, "Wake words")
                   wc.addView(label("Pehle se: Misu, Misa, Mikasa, Hina, 'oi cute'. Apne words comma se likho:", 12f, "#B9AEFF", false))
                   textInput(wc, "jaise: nox, waifu, sakura", "wake_words", false)
-                  wc.addView(label("Lock screen par overlay Android allow nahi karta, wahan wo sirf bolegi. Unlock karte hi screen par aa jayegi.", 12f, "#B9AEFF", false))
+                  wc.addView(label("Lock screen par Android overlay nahi dikhane deta, wahan wo sirf bolegi.", 12f, "#B9AEFF", false))
 
-                  // ---- Memory
-                  val mc = card(col, "Memory (jo wo yaad rakhti hai)")
+                  val mc = card(set, "Memory (jo wo yaad rakhti hai)")
                   memBox = LinearLayout(this)
                   memBox.orientation = LinearLayout.VERTICAL
                   mc.addView(memBox)
                   mc.addView(button("+ Nayi memory jodo", "#6B3FA0") { editDialog(-1, "") })
-                  mc.addView(button("Baat-cheet ka history saaf karo", "#3A2A6E") {
+                  mc.addView(button("Baat-cheet ka history saaf karo", "#2A2259") {
                       brain.clearHistory()
                       toast("History saaf")
                   })
-                  refreshMemory()
 
-                  // ---- About
-                  val ac = card(col, "About")
+                  val ac = card(set, "About")
                   ac.addView(label("Nox\u2022 waifu", 16f, "#FFFFFF", true))
                   ac.addView(label("Made by Ankush", 14f, "#FF9FC8", false))
-                  ac.addView(label("Character pictures sirf tumhare personal use ke liye hain.", 12f, "#B9AEFF", false))
-
+                  ac.addView(label("Character pictures sirf personal use ke liye hain.", 12f, "#B9AEFF", false))
                   val foot = label("Made by Ankush", 11f, "#6F6A8F", false)
                   foot.gravity = Gravity.CENTER
                   foot.setPadding(0, dp(18), 0, 0)
-                  col.addView(foot)
+                  set.addView(foot)
 
-                  setContentView(scroll)
+                  pages.add(scrollOf(home))
+                  pages.add(chat)
+                  pages.add(scrollOf(studio))
+                  pages.add(scrollOf(set))
+                  for (p in pages) frame.addView(p, FrameLayout.LayoutParams(MATCH, MATCH))
+
+                  // ---------------- bottom tab bar ----------------
+                  val bar = LinearLayout(this)
+                  bar.orientation = LinearLayout.HORIZONTAL
+                  bar.setBackgroundColor(Color.parseColor("#120D2B"))
+                  val names = arrayOf("\uD83C\uDFE0\nHome", "\uD83D\uDCAC\nChat", "\uD83C\uDFA8\nStudio", "\u2699\uFE0F\nSettings")
+                  for (i in names.indices) {
+                      val t = label(names[i], 12f, "#8A84B8", true)
+                      t.gravity = Gravity.CENTER
+                      t.setPadding(0, dp(10), 0, dp(10))
+                      t.setOnClickListener { showPage(i) }
+                      tabs.add(t)
+                      bar.addView(t, LinearLayout.LayoutParams(0, WRAP, 1f))
+                  }
+                  root.addView(bar, LinearLayout.LayoutParams(MATCH, WRAP))
+                  setContentView(root)
+                  showPage(0)
+              }
+
+              private fun showPage(i: Int) {
+                  for (k in pages.indices) {
+                      pages[k].visibility = if (k == i) View.VISIBLE else View.GONE
+                      tabs[k].setTextColor(Color.parseColor(if (k == i) "#FF9FC8" else "#8A84B8"))
+                  }
+                  if (i == 3) refreshMemory()
               }
 
               override fun onResume() {
@@ -2422,6 +3175,64 @@ jobs:
                   super.onDestroy()
               }
 
+              // ------------------------------------------------------------ chat
+
+              private fun addBubble(text: String, mine: Boolean): TextView {
+                  val t = TextView(this)
+                  t.text = text
+                  t.textSize = 15f
+                  t.setTextColor(Color.parseColor(if (mine) "#FFFFFF" else "#2B1B5E"))
+                  t.background = rounded(Color.parseColor(if (mine) VIOLET else "#F5F0FF"), 18)
+                  t.setPadding(dp(14), dp(10), dp(14), dp(10))
+                  t.maxWidth = (resources.displayMetrics.widthPixels * 0.75f).toInt()
+                  val lp = LinearLayout.LayoutParams(WRAP, WRAP)
+                  lp.topMargin = dp(8)
+                  lp.gravity = if (mine) Gravity.END else Gravity.START
+                  t.layoutParams = lp
+                  chatBox.addView(t)
+                  chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
+                  return t
+              }
+
+              private fun sendChat() {
+                  val txt = chatInput.text.toString().trim()
+                  if (txt.isEmpty()) return
+                  chatInput.setText("")
+                  addBubble(txt, true)
+                  val typing = addBubble("typing...", false)
+                  chatAvatar.expr = "thinking"
+                  chatAvatar.play("think")
+                  Thread {
+                      var res: JSONObject? = null
+                      var err: String? = null
+                      try {
+                          res = brain.ask(txt)
+                      } catch (e: Exception) {
+                          err = e.message ?: "error"
+                      }
+                      val r2 = res
+                      val e2 = err
+                      runOnUiThread {
+                          if (r2 == null) {
+                              typing.text = if (e2 == "NOKEY") "Pehle Settings me API key daalo \uD83D\uDD11" else "Error: " + e2
+                              chatAvatar.expr = "concerned"
+                              chatAvatar.play("sad")
+                          } else {
+                              brain.applyResult(r2, txt)
+                              typing.text = r2.optString("reply", "...")
+                              var emo = r2.optString("emotion", "").lowercase().trim()
+                              if (!Brain.EMOTIONS.contains(emo)) emo = "calm"
+                              chatAvatar.expr = brain.exprFor(emo)
+                              var a = r2.optString("anim", "").trim()
+                              if (a.isEmpty() || a == "idle" || a == "null") a = brain.animFor(emo)
+                              chatAvatar.play(a)
+                              refreshStatus()
+                          }
+                          chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
+                      }
+                  }.start()
+              }
+
               // ------------------------------------------------------------ character
 
               private fun buildCharRow() {
@@ -2429,9 +3240,9 @@ jobs:
                   val cur = prefs.getString("char", "mikasa") ?: "mikasa"
                   for (c in Characters.all) {
                       val mark = if (c.id == cur) "\u2713 " else ""
-                      val b = button(mark + c.name, if (c.id == cur) "#FF6FA8" else "#3A2A6E") {
+                      val b = button(mark + c.name, if (c.id == cur) PINK else "#2A2259") {
                           prefs.edit().putString("char", c.id).apply()
-                          preview.setCharacter(c)
+                          applyPreview()
                           buildCharRow()
                           poke()
                       }
@@ -2445,9 +3256,11 @@ jobs:
 
               private fun applyPreview() {
                   val id = prefs.getString("char", "mikasa") ?: "mikasa"
-                  if (preview.def.id != id) preview.setCharacter(Characters.get(id))
-                  preview.alpha = prefs.getInt("alpha", 100) / 100f
-                  preview.speed = prefs.getInt("speed", 100) / 100f
+                  for (v in previews) {
+                      if (v.def.id != id) v.setCharacter(Characters.get(id))
+                      v.alpha = prefs.getInt("alpha", 100) / 100f
+                      v.speed = prefs.getInt("speed", 100) / 100f
+                  }
               }
 
               // ------------------------------------------------------------ control
@@ -2501,6 +3314,21 @@ jobs:
                           toast("Settings > Battery me Nox waifu ko Unrestricted karo")
                       }
                   }
+          }   
+          private fun openAccess() {
+                  try {
+                      startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                  } catch (e: Exception) {
+                      toast("Settings > Accessibility me jao")
+                  }
+              }
+
+              private fun openAppInfo() {
+                  try {
+                      startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + packageName)))
+                  } catch (e: Exception) {
+                      toast("Settings > Apps > Nox waifu kholo")
+                  }
               }
 
               private fun launch(action: String): Boolean {
@@ -2512,7 +3340,7 @@ jobs:
                   val i = Intent(this, MisuService::class.java)
                   i.action = action
                   startForegroundService(i)
-                  status.postDelayed({ refreshStatus() }, 900L)
+                  startBtn.postDelayed({ refreshStatus() }, 900L)
                   return true
               }
 
@@ -2521,7 +3349,7 @@ jobs:
                       val i = Intent(this, MisuService::class.java)
                       i.action = MisuService.ACTION_STOP
                       startService(i)
-                      status.postDelayed({ refreshStatus() }, 900L)
+                      startBtn.postDelayed({ refreshStatus() }, 900L)
                   } else {
                       launch(MisuService.ACTION_START)
                   }
@@ -2536,18 +3364,23 @@ jobs:
                   launch(MisuService.ACTION_SUMMON)
               }
 
+              private fun checkRow(ok: Boolean, text: String, onFix: () -> Unit) {
+                  val l = label((if (ok) "\u2705  " else "\u274C  ") + text + (if (ok) "" else "   (tap karo)"), 14f, "#FFFFFF", false)
+                  l.setPadding(0, dp(9), 0, dp(3))
+                  if (!ok) l.setOnClickListener { onFix() }
+                  checks.addView(l)
+              }
+
               private fun refreshStatus() {
-                  val ov = Settings.canDrawOverlays(this)
-                  val mic = hasMic()
                   val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-                  val bat = pm.isIgnoringBatteryOptimizations(packageName)
-                  val ok = "\u2705 "
-                  val no = "\u274C "
-                  status.text = (if (mic) ok else no) + "Mic / Call / SMS permission\n" +
-                      (if (ov) ok else no) + "Display over other apps\n" +
-                      (if (bat) ok else no) + "Battery unrestricted\n" +
-                      (if (MisuService.running) ok else no) + "Misu sun rahi hai (service ON)"
-                  startBtn.text = if (MisuService.running) "\u25A0  Mic band karo (Misu so jaye)" else "\u25B6  Misu ko jagao (always listening ON)"
+                  checks.removeAllViews()
+                  checkRow(hasMic(), "Mic / Call / SMS / Contacts permission") { askPermissions() }
+                  checkRow(Settings.canDrawOverlays(this), "Display over other apps (screen par aane ke liye)") { askOverlay() }
+                  checkRow(pm.isIgnoringBatteryOptimizations(packageName), "Battery: Unrestricted") { askBattery() }
+                  checkRow(NoxAccess.inst != null, "Accessibility (poora phone control)") { openAccess() }
+                  checkRow(MisuService.running, "Misu sun rahi hai (service ON)") { toggleService() }
+                  startBtn.text = if (MisuService.running) "\u25A0  Mic band karo (Misu so jaye)" else "\u25B6  Misu ko jagao (always listening)"
+                  moodText.text = "Mood: " + brain.moodText()
               }
 
               // ------------------------------------------------------------ voice
@@ -3177,6 +4010,7 @@ jobs:
           PLwVpaPNZlLsELnYvb9a+4Zfw5Zp2XAxAWuZVfKLtV+2a7HiUlIkaknNHA7XfnWli0v6hfUzYb+S
           6khUIPmTL35F61fXN/L6/wERISPMIlHt/wAAAABJRU5ErkJggg==
           END_OF_SPRITE
+          sed -i 's|<application|<application android:icon="@mipmap/ic_launcher"|' app/src/main/AndroidManifest.xml
           mkdir -p tools
           cat > tools/extract.py <<'END_OF_PY'
           # Nox waifu sprite extractor: sheets -> separate transparent PNGs
@@ -3350,9 +4184,8 @@ jobs:
           done
           for f in logo.png logo.jpg logo.jpeg logo.webp; do
             if [ -f "$f" ]; then
-              mkdir -p app/src/main/res/mipmap-nodpi
+              rm -f app/src/main/res/mipmap-nodpi/ic_launcher.*
               cp "$f" "app/src/main/res/mipmap-nodpi/ic_launcher.${f##*.}"
-              sed -i 's|<application|<application android:icon="@mipmap/ic_launcher"|' app/src/main/AndroidManifest.xml
               break
             fi
           done
@@ -3375,3 +4208,4 @@ jobs:
         with:
           name: nox-waifu-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+          
