@@ -3297,7 +3297,8 @@ jobs:
                       continue
                   res.append((int(xs.min()) + x0, int(ys.min()) + y0, piece))
               return res
-def find(size):
+
+          def find(size):
               for p in sorted(glob.glob(os.path.join(SRC, "*.png")) + glob.glob(os.path.join(SRC, "*.jpg"))):
                   try:
                       if Image.open(p).size == size:
