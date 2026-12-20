@@ -462,6 +462,48 @@ jobs:
           }
           END_OF_FILE_X
           mkdir -p app/src/main/java/com/example/voiceagent
+          cat > app/src/main/java/com/example/voiceagent/Fish.kt <<'END_OF_FILE_X'
+          package com.example.voiceagent
+
+          import org.json.JSONObject
+          import java.io.File
+          import java.net.HttpURLConnection
+          import java.net.URL
+
+          // Fish.audio text-to-speech (apni key aur Voice ID se)
+          object Fish {
+
+              fun fetch(cacheDir: File, key: String, voice: String, model: String, text: String, speed: Float): File {
+                  val c = URL("https://api.fish.audio/v1/tts").openConnection() as HttpURLConnection
+                  c.requestMethod = "POST"
+                  c.setRequestProperty("Authorization", "Bearer " + key)
+                  c.setRequestProperty("Content-Type", "application/json")
+                  if (model.isNotBlank()) c.setRequestProperty("model", model)
+                  c.connectTimeout = 15000
+                  c.readTimeout = 60000
+                  c.doOutput = true
+                  val body = JSONObject()
+                  body.put("text", text)
+                  body.put("reference_id", voice)
+                  body.put("format", "mp3")
+                  val pro = JSONObject()
+                  pro.put("speed", Math.max(0.5f, Math.min(2.0f, speed)).toDouble())
+                  body.put("prosody", pro)
+                  c.outputStream.use { it.write(body.toString().toByteArray()) }
+                  val code = c.responseCode
+                  if (code !in 200..299) {
+                      val err = c.errorStream?.bufferedReader()?.readText() ?: ""
+                      throw Exception("Fish " + code + ": " + err.take(120))
+                  }
+                  val f = File.createTempFile("fish_", ".mp3", cacheDir)
+                  c.inputStream.use { ins ->
+                      f.outputStream().use { outs -> ins.copyTo(outs) }
+                  }
+                  return f
+              }
+          }
+          END_OF_FILE_X
+          mkdir -p app/src/main/java/com/example/voiceagent
           cat > app/src/main/java/com/example/voiceagent/Characters.kt <<'END_OF_FILE_X'
           package com.example.voiceagent
 
@@ -1256,6 +1298,7 @@ jobs:
           import android.content.Intent
           import android.content.pm.PackageManager
           import android.content.pm.ServiceInfo
+          import android.media.MediaPlayer
           import android.net.Uri
           import android.os.Build
           import android.os.Bundle
@@ -1271,6 +1314,7 @@ jobs:
           import android.speech.tts.UtteranceProgressListener
           import android.telephony.SmsManager
           import org.json.JSONObject
+          import java.io.File
           import java.util.Calendar
           import java.util.Locale
 
@@ -1305,6 +1349,7 @@ jobs:
               private var pending: JSONObject? = null
               private var afterSpeak: (() -> Unit)? = null
               private var wl: PowerManager.WakeLock? = null
+              private var player: MediaPlayer? = null
               private var lastActivity = System.currentTimeMillis()
 
               private val strongWake = hashSetOf(
@@ -1838,6 +1883,22 @@ jobs:
                   overlay.setTalking(true)
                   if (anim.isNotEmpty()) overlay.anim(anim, 4000L)
                   val clean = cleanForSpeech(if (say.isBlank()) display else say)
+                  h.removeCallbacks(watchdog)
+                  try {
+                      player?.release()
+                  } catch (e: Exception) {
+                  }
+                  player = null
+                  if (clean.isNotBlank() && useFish()) {
+                      currentUtt = "f" + System.nanoTime()
+                      speakFish(clean, emo, currentUtt)
+                      h.postDelayed(watchdog, 20000L + clean.length * 150L)
+                  } else {
+                      androidSpeak(clean, emo, display)
+                  }
+              }
+
+              private fun androidSpeak(clean: String, emo: String, display: String) {
                   val t = tts
                   h.removeCallbacks(watchdog)
                   if (t != null && ttsReady && clean.isNotBlank()) {
@@ -1852,10 +1913,70 @@ jobs:
                   }
               }
 
+              private fun useFish(): Boolean {
+                  val k = (prefs.getString("fish_key", "") ?: "").trim()
+                  val v = (prefs.getString("fish_voice", "") ?: "").trim()
+                  return prefs.getBoolean("fish_on", false) && k.isNotEmpty() && v.isNotEmpty()
+              }
+
+              private fun speakFish(clean: String, emo: String, id: String) {
+                  val key = (prefs.getString("fish_key", "") ?: "").trim()
+                  val voice = (prefs.getString("fish_voice", "") ?: "").trim()
+                  val model = (prefs.getString("fish_model", "") ?: "").trim()
+                  val speed = brain.voiceFor(emo).second * prefs.getInt("rate", 100) / 100f
+                  val vol = prefs.getInt("volume", 100) / 100f
+                  Thread {
+                      var f: File? = null
+                      try {
+                          f = Fish.fetch(cacheDir, key, voice, model, clean, speed)
+                      } catch (e: Exception) {
+                          f = null
+                      }
+                      val f2 = f
+                      h.post {
+                          if (id == currentUtt) {
+                              if (f2 != null) playFile(f2, vol, id) else androidSpeak(clean, emo, clean)
+                          } else if (f2 != null) {
+                              f2.delete()
+                          }
+                      }
+                  }.start()
+              }
+
+              private fun playFile(f: File, vol: Float, id: String) {
+                  try {
+                      h.removeCallbacks(watchdog)
+                      h.postDelayed(watchdog, 60000L)
+                      val mp = MediaPlayer()
+                      mp.setDataSource(f.absolutePath)
+                      mp.setVolume(vol, vol)
+                      mp.setOnPreparedListener { it.start() }
+                      mp.setOnCompletionListener {
+                          f.delete()
+                          h.post { if (id == currentUtt) speechDone() }
+                      }
+                      mp.setOnErrorListener { _, _, _ ->
+                          f.delete()
+                          h.post { if (id == currentUtt) speechDone() }
+                          true
+                      }
+                      player = mp
+                      mp.prepareAsync()
+                  } catch (e: Exception) {
+                      f.delete()
+                      speechDone()
+                  }
+              }
+
               private fun speechDone() {
                   if (!speaking) return
                   speaking = false
                   h.removeCallbacks(watchdog)
+                  try {
+                      player?.release()
+                  } catch (e: Exception) {
+                  }
+                  player = null
                   overlay.setTalking(false)
                   overlay.setExpression("idle")
                   val a = afterSpeak
@@ -1956,6 +2077,10 @@ jobs:
                   h.removeCallbacksAndMessages(null)
                   stopRecognizer()
                   try {
+                      player?.release()
+                  } catch (e: Exception) {
+                  }
+                  try {
                       tts?.shutdown()
                   } catch (e: Exception) {
                   }
@@ -1981,6 +2106,7 @@ jobs:
           import android.graphics.Color
           import android.graphics.Typeface
           import android.graphics.drawable.GradientDrawable
+          import android.media.MediaPlayer
           import android.net.Uri
           import android.os.Bundle
           import android.os.PowerManager
@@ -2042,1166 +2168,4 @@ jobs:
                   return t
               }
 
-              private fun button(text: String, color: String, onClick: () -> Unit): TextView {
-                  val t = TextView(this)
-                  t.text = text
-                  t.textSize = 15f
-                  t.setTextColor(Color.WHITE)
-                  t.gravity = Gravity.CENTER
-                  t.background = rounded(Color.parseColor(color), 14)
-                  t.setPadding(dp(12), dp(12), dp(12), dp(12))
-                  t.setOnClickListener { onClick() }
-                  val lp = LinearLayout.LayoutParams(MATCH, WRAP)
-                  lp.topMargin = dp(8)
-                  t.layoutParams = lp
-                  return t
-              }
-
-              private fun card(parent: LinearLayout, title: String): LinearLayout {
-                  val c = LinearLayout(this)
-                  c.orientation = LinearLayout.VERTICAL
-                  c.background = rounded(Color.parseColor("#1A1535"), 20)
-                  c.setPadding(dp(16), dp(14), dp(16), dp(16))
-                  val lp = LinearLayout.LayoutParams(MATCH, WRAP)
-                  lp.topMargin = dp(14)
-                  c.layoutParams = lp
-                  c.addView(label(title, 17f, "#FF9FC8", true))
-                  parent.addView(c)
-                  return c
-              }
-
-              private fun seek(parent: LinearLayout, text: String, key: String, min: Int, max: Int, def: Int, unit: String) {
-                  val tv = label(text + ": " + prefs.getInt(key, def) + unit, 14f, "#FFFFFF", false)
-                  tv.setPadding(0, dp(10), 0, 0)
-                  val sb = SeekBar(this)
-                  sb.max = max - min
-                  sb.progress = prefs.getInt(key, def) - min
-                  sb.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                      override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
-                          tv.text = text + ": " + (p + min) + unit
-                          if (fromUser) {
-                              prefs.edit().putInt(key, p + min).apply()
-                              applyPreview()
-                          }
-                      }
-                      override fun onStartTrackingTouch(s: SeekBar?) {}
-                      override fun onStopTrackingTouch(s: SeekBar?) {
-                          poke()
-                      }
-                  })
-                  parent.addView(tv)
-                  parent.addView(sb)
-              }
-
-              private fun toggle(parent: LinearLayout, text: String, key: String, def: Boolean) {
-                  val sw = Switch(this)
-                  sw.text = text
-                  sw.setTextColor(Color.WHITE)
-                  sw.isChecked = prefs.getBoolean(key, def)
-                  sw.setPadding(0, dp(10), 0, dp(4))
-                  sw.setOnCheckedChangeListener { _, on ->
-                      prefs.edit().putBoolean(key, on).apply()
-                      poke()
-                  }
-                  parent.addView(sw)
-              }
-
-              private fun textInput(parent: LinearLayout, hint: String, key: String, password: Boolean): EditText {
-                  val et = EditText(this)
-                  et.hint = hint
-                  et.setText(prefs.getString(key, "") ?: "")
-                  et.setTextColor(Color.WHITE)
-                  et.setHintTextColor(Color.parseColor("#88FFFFFF"))
-                  et.inputType = if (password) {
-                      InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-                  } else {
-                      InputType.TYPE_CLASS_TEXT
-                  }
-                  parent.addView(et)
-                  parent.addView(button("Save", "#6B3FA0") {
-                      prefs.edit().putString(key, et.text.toString().trim()).apply()
-                      toast("Saved")
-                  })
-                  return et
-              }
-
-              private fun chips(parent: LinearLayout, items: Array<String>, onPick: (String) -> Unit) {
-                  val hs = HorizontalScrollView(this)
-                  hs.isHorizontalScrollBarEnabled = false
-                  val row = LinearLayout(this)
-                  row.orientation = LinearLayout.HORIZONTAL
-                  for (name in items) {
-                      val t = label(name, 13f, "#FFFFFF", false)
-                      t.background = rounded(Color.parseColor("#3A2A6E"), 14)
-                      t.setPadding(dp(12), dp(8), dp(12), dp(8))
-                      val lp = LinearLayout.LayoutParams(WRAP, WRAP)
-                      lp.rightMargin = dp(6)
-                      t.layoutParams = lp
-                      t.setOnClickListener { onPick(name) }
-                      row.addView(t)
-                  }
-                  hs.addView(row)
-                  val lp2 = LinearLayout.LayoutParams(MATCH, WRAP)
-                  lp2.topMargin = dp(8)
-                  hs.layoutParams = lp2
-                  parent.addView(hs)
-              }
-
-              override fun onCreate(savedInstanceState: Bundle?) {
-                  super.onCreate(savedInstanceState)
-                  window.statusBarColor = Color.parseColor("#0E0B1F")
-                  brain = Brain(this)
-
-                  val scroll = ScrollView(this)
-                  scroll.setBackgroundColor(Color.parseColor("#0E0B1F"))
-                  val col = LinearLayout(this)
-                  col.orientation = LinearLayout.VERTICAL
-                  col.setPadding(dp(16), dp(16), dp(16), dp(30))
-                  scroll.addView(col)
-
-                  // ---- Header
-                  val head = LinearLayout(this)
-                  head.orientation = LinearLayout.HORIZONTAL
-                  head.gravity = Gravity.CENTER_VERTICAL
-                  val logoId = resources.getIdentifier("ic_launcher", "mipmap", packageName)
-                  if (logoId != 0) {
-                      val iv = ImageView(this)
-                      iv.setImageResource(logoId)
-                      head.addView(iv, LinearLayout.LayoutParams(dp(52), dp(52)))
-                  }
-                  val titles = LinearLayout(this)
-                  titles.orientation = LinearLayout.VERTICAL
-                  titles.setPadding(dp(12), 0, 0, 0)
-                  titles.addView(label("Nox\u2022 waifu", 26f, "#FFFFFF", true))
-                  titles.addView(label("Tumhari anime companion", 13f, "#B9AEFF", false))
-                  head.addView(titles)
-                  col.addView(head)
-
-                  // ---- Preview + characters
-                  val pc = card(col, "Character")
-                  preview = MisuView(this)
-                  pc.addView(preview, LinearLayout.LayoutParams(MATCH, dp(230)))
-                  charRow = LinearLayout(this)
-                  charRow.orientation = LinearLayout.HORIZONTAL
-                  pc.addView(charRow)
-                  buildCharRow()
-                  pc.addView(label("Expression (chehra)", 13f, "#B9AEFF", false))
-                  chips(pc, arrayOf("idle", "happy", "sad", "angry", "shy", "surprised", "confused", "thinking", "sleepy", "laughing", "excited", "concerned", "serious", "jealous")) {
-                      preview.expr = it
-                  }
-                  pc.addView(label("Animation", 13f, "#B9AEFF", false))
-                  chips(pc, arrayOf("idle", "smile", "dance", "angry", "blush", "cry", "kiss", "jump", "spin", "wave", "sleep", "surprised", "dizzy", "love", "laugh", "hug", "cover", "heart", "cheek", "sit", "peek", "think", "listen")) {
-                      preview.play(it)
-                  }
-                  pc.addView(button("Talking (lip-sync) ON / OFF", "#3A2A6E") {
-                      preview.talking = !preview.talking
-                  })
-                  seek(pc, "Size", "size_dp", 80, 320, 170, " dp")
-                  seek(pc, "Transparency (100 = poori dikhe)", "alpha", 30, 100, 100, "%")
-                  seek(pc, "Animation speed", "speed", 50, 200, 100, "%")
-                  pc.addView(button("Position reset karo", "#3A2A6E") {
-                      prefs.edit().remove("pos_x").remove("pos_y").apply()
-                      toast("Position reset ho gayi")
-                  })
-                  applyPreview()
-
-                  // ---- Control
-                  val cc = card(col, "Control")
-                  status = label("", 14f, "#FFFFFF", false)
-                  status.setPadding(0, dp(8), 0, dp(4))
-                  cc.addView(status)
-                  cc.addView(button("1. Mic, Call, SMS, Contacts permission do", "#6B3FA0") { askPermissions() })
-                  cc.addView(button("2. 'Display over other apps' allow karo", "#6B3FA0") { askOverlay() })
-                  cc.addView(button("3. Battery: Unrestricted karo", "#6B3FA0") { askBattery() })
-                  startBtn = button("", "#FF6FA8") { toggleService() }
-                  cc.addView(startBtn)
-                  cc.addView(button("Abhi bulao (screen par laao)", "#8E5BFF") { summon() })
-                  toggle(cc, "Battery saver listening (dheere sunti hai)", "battery", false)
-
-                  // ---- Voice
-                  val vc = card(col, "Awaaz (Voice)")
-                  voiceBtn = button("Awaaz badlo (tap karke agli awaaz suno)", "#6B3FA0") { nextVoice() }
-                  vc.addView(voiceBtn)
-                  seek(vc, "Pitch", "pitch", 60, 150, 100, "%")
-                  seek(vc, "Speed", "rate", 60, 150, 100, "%")
-                  seek(vc, "Volume", "volume", 10, 100, 100, "%")
-                  vc.addView(button("Awaaz test karo", "#3A2A6E") { speakSample() })
-                  tts = TextToSpeech(this) { code ->
-                      if (code == TextToSpeech.SUCCESS) loadVoices()
-                  }
-
-                  // ---- Brain
-                  val bc = card(col, "AI Brain")
-                  bc.addView(label("API key (OpenRouter sk-or-... ya Claude sk-ant-...)", 12f, "#B9AEFF", false))
-                  textInput(bc, "Yahan key paste karo", "key", true)
-                  toggle(bc, "Roast mode (kabhi kabhi mazaak mein chhedna)", "roast", true)
-                  toggle(bc, "Misu khud baat shuru kare", "proactive", true)
-                  seek(bc, "Kitni der me (average)", "proactive_min", 5, 60, 15, " min")
-                  toggle(bc, "Quiet hours (is time chup rahe)", "quiet_on", false)
-                  seek(bc, "Quiet from", "quiet_from", 0, 23, 23, " baje")
-                  seek(bc, "Quiet till", "quiet_to", 0, 23, 7, " baje")
-
-                  // ---- Wake words
-                  val wc = card(col, "Wake words")
-                  wc.addView(label("Pehle se: Misu, Misa, Mikasa, Hina, 'oi cute'. Apne words comma se likho:", 12f, "#B9AEFF", false))
-                  textInput(wc, "jaise: nox, waifu, sakura", "wake_words", false)
-                  wc.addView(label("Lock screen par overlay Android allow nahi karta, wahan wo sirf bolegi. Unlock karte hi screen par aa jayegi.", 12f, "#B9AEFF", false))
-
-                  // ---- Memory
-                  val mc = card(col, "Memory (jo wo yaad rakhti hai)")
-                  memBox = LinearLayout(this)
-                  memBox.orientation = LinearLayout.VERTICAL
-                  mc.addView(memBox)
-                  mc.addView(button("+ Nayi memory jodo", "#6B3FA0") { editDialog(-1, "") })
-                  mc.addView(button("Baat-cheet ka history saaf karo", "#3A2A6E") {
-                      brain.clearHistory()
-                      toast("History saaf")
-                  })
-                  refreshMemory()
-
-                  // ---- About
-                  val ac = card(col, "About")
-                  ac.addView(label("Nox\u2022 waifu", 16f, "#FFFFFF", true))
-                  ac.addView(label("Made by Ankush", 14f, "#FF9FC8", false))
-                  ac.addView(label("Character pictures sirf tumhare personal use ke liye hain.", 12f, "#B9AEFF", false))
-
-                  val foot = label("Made by Ankush", 11f, "#6F6A8F", false)
-                  foot.gravity = Gravity.CENTER
-                  foot.setPadding(0, dp(18), 0, 0)
-                  col.addView(foot)
-
-                  setContentView(scroll)
-              }
-
-              override fun onResume() {
-                  super.onResume()
-                  refreshStatus()
-                  refreshMemory()
-              }
-
-              override fun onDestroy() {
-                  try {
-                      tts?.shutdown()
-                  } catch (e: Exception) {
-                  }
-                  super.onDestroy()
-              }
-
-              // ------------------------------------------------------------ character
-
-              private fun buildCharRow() {
-                  charRow.removeAllViews()
-                  val cur = prefs.getString("char", "mikasa") ?: "mikasa"
-                  for (c in Characters.all) {
-                      val mark = if (c.id == cur) "\u2713 " else ""
-                      val b = button(mark + c.name, if (c.id == cur) "#FF6FA8" else "#3A2A6E") {
-                          prefs.edit().putString("char", c.id).apply()
-                          preview.setCharacter(c)
-                          buildCharRow()
-                          poke()
-                      }
-                      val lp = LinearLayout.LayoutParams(0, WRAP, 1f)
-                      lp.rightMargin = dp(4)
-                      lp.topMargin = dp(8)
-                      b.layoutParams = lp
-                      charRow.addView(b)
-                  }
-              }
-
-              private fun applyPreview() {
-                  val id = prefs.getString("char", "mikasa") ?: "mikasa"
-                  if (preview.def.id != id) preview.setCharacter(Characters.get(id))
-                  preview.alpha = prefs.getInt("alpha", 100) / 100f
-                  preview.speed = prefs.getInt("speed", 100) / 100f
-              }
-
-              // ------------------------------------------------------------ control
-
-              private fun poke() {
-                  if (MisuService.running) {
-                      val i = Intent(this, MisuService::class.java)
-                      i.action = MisuService.ACTION_REFRESH
-                      startService(i)
-                  }
-              }
-
-              private fun hasMic(): Boolean {
-                  return checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-              }
-
-              private fun askPermissions() {
-                  requestPermissions(
-                      arrayOf(
-                          Manifest.permission.RECORD_AUDIO,
-                          Manifest.permission.CALL_PHONE,
-                          Manifest.permission.SEND_SMS,
-                          Manifest.permission.READ_CONTACTS,
-                          Manifest.permission.POST_NOTIFICATIONS
-                      ), 1
-                  )
-              }
-
-              override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
-                  super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-                  refreshStatus()
-              }
-
-              private fun askOverlay() {
-                  try {
-                      startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + packageName)))
-                  } catch (e: Exception) {
-                      toast("Settings me 'Display over other apps' dhundo")
-                  }
-              }
-
-              private fun askBattery() {
-                  try {
-                      val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
-                      i.data = Uri.parse("package:" + packageName)
-                      startActivity(i)
-                  } catch (e: Exception) {
-                      try {
-                          startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-                      } catch (e2: Exception) {
-                          toast("Settings > Battery me Nox waifu ko Unrestricted karo")
-                      }
-                  }
-              }
-
-              private fun launch(action: String): Boolean {
-                  if (!hasMic()) {
-                      toast("Pehle mic permission do")
-                      askPermissions()
-                      return false
-                  }
-                  val i = Intent(this, MisuService::class.java)
-                  i.action = action
-                  startForegroundService(i)
-                  status.postDelayed({ refreshStatus() }, 900L)
-                  return true
-              }
-
-              private fun toggleService() {
-                  if (MisuService.running) {
-                      val i = Intent(this, MisuService::class.java)
-                      i.action = MisuService.ACTION_STOP
-                      startService(i)
-                      status.postDelayed({ refreshStatus() }, 900L)
-                  } else {
-                      launch(MisuService.ACTION_START)
-                  }
-              }
-
-              private fun summon() {
-                  if (!Settings.canDrawOverlays(this)) {
-                      toast("Pehle 'Display over other apps' allow karo")
-                      askOverlay()
-                      return
-                  }
-                  launch(MisuService.ACTION_SUMMON)
-              }
-
-              private fun refreshStatus() {
-                  val ov = Settings.canDrawOverlays(this)
-                  val mic = hasMic()
-                  val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-                  val bat = pm.isIgnoringBatteryOptimizations(packageName)
-                  val ok = "\u2705 "
-                  val no = "\u274C "
-                  status.text = (if (mic) ok else no) + "Mic / Call / SMS permission\n" +
-                      (if (ov) ok else no) + "Display over other apps\n" +
-                      (if (bat) ok else no) + "Battery unrestricted\n" +
-                      (if (MisuService.running) ok else no) + "Misu sun rahi hai (service ON)"
-                  startBtn.text = if (MisuService.running) "\u25A0  Mic band karo (Misu so jaye)" else "\u25B6  Misu ko jagao (always listening ON)"
-              }
-
-              // ------------------------------------------------------------ voice
-
-              private fun loadVoices() {
-                  val all = tts?.voices
-                  if (all != null) {
-                      val list = ArrayList<Voice>()
-                      for (v in all) {
-                          val lang = v.locale.language
-                          if (lang == "hi" || (lang == "en" && v.locale.country == "IN")) list.add(v)
-                      }
-                      list.sortBy { it.name }
-                      voices = list
-                      val saved = prefs.getString("voice", "") ?: ""
-                      for (i in voices.indices) {
-                          if (voices[i].name == saved) vIndex = i
-                      }
-                  }
-                  runOnUiThread { updateVoiceLabel() }
-              }
-
-              private fun updateVoiceLabel() {
-                  if (voices.isEmpty()) {
-                      voiceBtn.text = "Awaaz list nahi mili (Settings > Text-to-speech)"
-                  } else {
-                      val n = if (vIndex >= 0) (vIndex + 1).toString() else "default"
-                      voiceBtn.text = "Awaaz: " + n + " / " + voices.size + "  (tap: agli awaaz)"
-                  }
-              }
-
-              private fun nextVoice() {
-                  if (voices.isEmpty()) {
-                      toast("Is phone me Hindi / English-India awaaz nahi mili. Settings > Text-to-speech me Google voice download karo.")
-                      return
-                  }
-                  vIndex = (vIndex + 1) % voices.size
-                  prefs.edit().putString("voice", voices[vIndex].name).apply()
-                  updateVoiceLabel()
-                  speakSample()
-                  poke()
-              }
-
-              private fun speakSample() {
-                  val t = tts ?: return
-                  val saved = prefs.getString("voice", "") ?: ""
-                  var set = false
-                  for (v in voices) {
-                      if (v.name == saved) {
-                          t.setVoice(v)
-                          set = true
-                      }
-                  }
-                  if (!set) t.setLanguage(Locale("hi", "IN"))
-                  t.setPitch(Math.max(0.5f, Math.min(2.0f, 1.4f * prefs.getInt("pitch", 100) / 100f)))
-                  t.setSpeechRate(Math.max(0.5f, Math.min(2.0f, prefs.getInt("rate", 100) / 100f)))
-                  val params = Bundle()
-                  params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, prefs.getInt("volume", 100) / 100f)
-                  t.speak("सेनपाई, क्या करूँ? बोलिए सेनपाई जी!", TextToSpeech.QUEUE_FLUSH, params, "sample")
-              }
-
-              // ------------------------------------------------------------ memory
-
-              private fun refreshMemory() {
-                  memBox.removeAllViews()
-                  val list = brain.factList()
-                  if (list.isEmpty()) {
-                      memBox.addView(label("Abhi koi memory save nahi hai. Jo tum bataoge wahi wo yaad rakhegi.", 13f, "#B9AEFF", false))
-                      return
-                  }
-                  for (i in list.indices) {
-                      val row = LinearLayout(this)
-                      row.orientation = LinearLayout.HORIZONTAL
-                      row.gravity = Gravity.CENTER_VERTICAL
-                      row.setPadding(0, dp(6), 0, dp(6))
-                      val tv = label(list[i], 14f, "#FFFFFF", false)
-                      row.addView(tv, LinearLayout.LayoutParams(0, WRAP, 1f))
-                      val ed = label("\u270F\uFE0F", 20f, "#FFFFFF", false)
-                      ed.setPadding(dp(10), 0, dp(10), 0)
-                      ed.setOnClickListener { editDialog(i, list[i]) }
-                      row.addView(ed)
-                      val del = label("\uD83D\uDDD1\uFE0F", 20f, "#FFFFFF", false)
-                      del.setPadding(dp(10), 0, 0, 0)
-                      del.setOnClickListener {
-                          brain.removeFact(i)
-                          refreshMemory()
-                      }
-                      row.addView(del)
-                      memBox.addView(row)
-                  }
-              }
-
-              private fun editDialog(index: Int, current: String) {
-                  val et = EditText(this)
-                  et.setText(current)
-                  AlertDialog.Builder(this)
-                      .setTitle(if (index < 0) "Nayi memory" else "Memory badlo")
-                      .setView(et)
-                      .setPositiveButton("Save") { _, _ ->
-                          val t = et.text.toString()
-                          if (index < 0) brain.addFact(t) else brain.editFact(index, t)
-                          refreshMemory()
-                      }
-                      .setNegativeButton("Cancel", null)
-                      .show()
-              }
-          }
-          END_OF_FILE_X
-          mkdir -p app/src/main/res/drawable-nodpi
-          base64 -d > app/src/main/res/drawable-nodpi/misu.png <<'END_OF_SPRITE'
-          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
-          END_OF_SPRITE
-          mkdir -p tools
-          cat > tools/extract.py <<'END_OF_PY'
-          # Nox waifu sprite extractor: sheets -> separate transparent PNGs
-          import os, sys, glob
-          import numpy as np
-          from PIL import Image
-          from scipy import ndimage
-
-          OUT = sys.argv[1] if len(sys.argv) > 1 else "sprites"
-          SRC = sys.argv[2] if len(sys.argv) > 2 else "."
-          os.makedirs(OUT, exist_ok=True)
-
-          def save(arr, name, height):
-              im = Image.fromarray(arr, "RGBA")
-              bb = im.getbbox()
-              if not bb:
-                  return False
-              im = im.crop(bb)
-              w = max(1, round(im.width * height / im.height))
-              im = im.resize((w, height), Image.LANCZOS)
-              q = im.quantize(colors=128, method=Image.FASTOCTREE, dither=Image.NONE)
-              q.save(os.path.join(OUT, name + ".png"), optimize=True)
-              return True
-
-          def cut(a, label_img, k, base_mask):
-              sel = label_img == k
-              # keep only the biggest connected piece of this label (drops stray stickers)
-              l2, n2 = ndimage.label(sel)
-              if n2 > 1:
-                  sizes = ndimage.sum(sel, l2, range(1, n2 + 1))
-                  sel = l2 == (int(np.argmax(sizes)) + 1)
-              out = a.copy()
-              out[~sel, 3] = 0
-              return out
-
-          def split(a, box, erode, minarea, thr=240):
-              """Split touching sprites inside box. Returns list of (x0, y0, arr) sorted left->right, top->bottom."""
-              x0, y0, x1, y1 = box
-              sub = a[y0:y1, x0:x1]
-              mask = sub[:, :, 3] > thr
-              low = sub[:, :, 3] > 10
-              core = ndimage.binary_erosion(mask, iterations=erode)
-              lab, n = ndimage.label(core)
-              keep = []
-              for k in range(1, n + 1):
-                  if (lab == k).sum() >= minarea:
-                      keep.append(k)
-              markers = np.zeros(lab.shape, dtype=np.int32)
-              for i, k in enumerate(keep):
-                  markers[lab == k] = i + 1
-              # every sprite pixel goes to the nearest core
-              dist, idx = ndimage.distance_transform_edt(markers == 0, return_indices=True)
-              nearest = markers[idx[0], idx[1]]
-              nearest[~low] = 0
-              res = []
-              for i in range(len(keep)):
-                  piece = cut(sub, nearest, i + 1, low)
-                  ys, xs = np.where(piece[:, :, 3] > 0)
-                  if len(xs) == 0:
-                      continue
-                  res.append((int(xs.min()) + x0, int(ys.min()) + y0, piece))
-              return res
-
-
-          def cut_columns(a, box, ranges):
-              """Cut a strip of touching sprites at the emptiest vertical line inside each given x-range."""
-              x0, y0, x1, y1 = box
-              sub = a[y0:y1, :, :]
-              opaque = (sub[:, :, 3] > 200).sum(axis=0)
-              cuts = [x0]
-              for lo, hi in ranges:
-                  xs = list(range(lo, hi + 1))
-                  best = min(xs, key=lambda x: opaque[x])
-                  cuts.append(best)
-              cuts.append(x1)
-              res = []
-              for i in range(len(cuts) - 1):
-                  piece = np.zeros_like(sub)
-                  piece[:, cuts[i]:cuts[i + 1], :] = sub[:, cuts[i]:cuts[i + 1], :]
-                  alpha = piece[:, :, 3] > 10
-                  lab, n = ndimage.label(alpha)
-                  if n == 0:
-                      continue
-                  sizes = ndimage.sum(alpha, lab, range(1, n + 1))
-                  keep = lab == (int(np.argmax(sizes)) + 1)
-                  piece[~keep, 3] = 0
-                  res.append((cuts[i], y0, piece))
-              return res
-
-
-          def split_groups(a, box, erode, minarea, xgroups, thr=240):
-              """Like split(), but several cores that fall in the same x-range belong to one sprite."""
-              x0, y0, x1, y1 = box
-              sub = a[y0:y1, x0:x1]
-              mask = sub[:, :, 3] > thr
-              low = sub[:, :, 3] > 10
-              core = ndimage.binary_erosion(mask, iterations=erode)
-              lab, n = ndimage.label(core)
-              markers = np.zeros(lab.shape, dtype=np.int32)
-              for k in range(1, n + 1):
-                  sel = lab == k
-                  if sel.sum() < minarea:
-                      continue
-                  cx = int(np.where(sel)[1].mean()) + x0
-                  for gi, (lo, hi) in enumerate(xgroups):
-                      if lo <= cx < hi:
-                          markers[sel] = gi + 1
-              dist, idx = ndimage.distance_transform_edt(markers == 0, return_indices=True)
-              nearest = markers[idx[0], idx[1]]
-              nearest[~low] = 0
-              res = []
-              for gi in range(len(xgroups)):
-                  if not (markers == gi + 1).any():
-                      continue
-                  piece = cut(sub, nearest, gi + 1, low)
-                  ys, xs = np.where(piece[:, :, 3] > 0)
-                  if len(xs) == 0:
-                      continue
-                  res.append((int(xs.min()) + x0, int(ys.min()) + y0, piece))
-              return res
-
-          def find(size):
-              for p in sorted(glob.glob(os.path.join(SRC, "*.png")) + glob.glob(os.path.join(SRC, "*.jpg"))):
-                  try:
-                      if Image.open(p).size == size:
-                          return p
-                  except Exception:
-                      pass
-              return None
-
-          def rowcol(items, ytol=120):
-              return sorted(items, key=lambda r: (r[1] // ytol, r[0]))
-
-          done = []
-
-          # ---------- Mikasa sheet (1213 x 1296) ----------
-          p = find((1213, 1296))
-          if p:
-              a = np.array(Image.open(p).convert("RGBA"))
-              items = rowcol(split(a, (0, 0, a.shape[1], a.shape[0]), 3, 3000), 150)
-              # items are sorted row-major; keep big ones by area
-              items = [it for it in items if (it[2][:, :, 3] > 0).sum() > 3500]
-              for i, (x, y, arr) in enumerate(items):
-                  h = 220 if i in range(1, 11) else 380
-                  if save(arr, "mikasa_s%02d" % i, h):
-                      done.append("mikasa_s%02d" % i)
-
-          # ---------- Rem / Ram sheet (1536 x 1024) ----------
-          p = find((1536, 1024))
-          if p:
-              a = np.array(Image.open(p).convert("RGBA"))
-              poses = split_groups(a, (0, 0, 1536, 830), 70, 500, [(0, 430), (430, 800), (800, 1150), (1150, 1600)])
-              names = ["rem_pose_a", "ram_pose_a", "rem_pose_b", "ram_pose_b"]
-              for (x, y, arr), nm in zip(poses, names):
-                  if save(arr, nm, 400):
-                      done.append(nm)
-              heads = cut_columns(a, (0, 815, 680, 1024), [(176, 196), (340, 362), (495, 514)]) + sorted(split(a, (675, 815, 1285, 1024), 24, 100), key=lambda r: r[0])
-              hn = ["rem_head_1", "rem_head_2", "rem_head_3", "rem_head_4", "ram_head_1", "ram_head_2", "ram_head_3", "ram_head_4"]
-              for (x, y, arr), nm in zip(heads, hn):
-                  if save(arr, nm, 220):
-                      done.append(nm)
-
-          print(len(done), "sprites:", " ".join(done))
-          END_OF_PY
-          for f in misu.png misu.jpg misu.jpeg misu.webp; do
-            if [ -f "$f" ]; then
-              rm -f app/src/main/res/drawable-nodpi/misu.*
-              cp "$f" "app/src/main/res/drawable-nodpi/misu.${f##*.}"
-              break
-            fi
-          done
-          for f in logo.png logo.jpg logo.jpeg logo.webp; do
-            if [ -f "$f" ]; then
-              mkdir -p app/src/main/res/mipmap-nodpi
-              cp "$f" "app/src/main/res/mipmap-nodpi/ic_launcher.${f##*.}"
-              sed -i 's|<application|<application android:icon="@mipmap/ic_launcher"|' app/src/main/AndroidManifest.xml
-              break
-            fi
-          done
-      - name: Extract character sprites from uploaded sheets
-        run: |
-          pip install --quiet numpy scipy pillow || true
-          mkdir -p sprites_out
-          python tools/extract.py sprites_out . || echo "sprite extraction skipped"
-          cp sprites_out/*.png app/src/main/res/drawable-nodpi/ 2>/dev/null || true
-          ls app/src/main/res/drawable-nodpi | head -80
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 17
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: 8.7
-      - run: gradle assembleDebug --no-daemon
-      - uses: actions/upload-artifact@v4
-        with:
-          name: nox-waifu-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+              private fun button(text: Str
