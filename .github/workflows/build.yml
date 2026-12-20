@@ -11,9 +11,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Write project files
+      - name: Clean old sources
+        run: rm -rf app/src
+      - name: Write settings.gradle.kts
         run: |
-          rm -rf app/src
           cat > settings.gradle.kts <<'END_OF_FILE_X'
           pluginManagement {
               repositories {
@@ -32,17 +33,23 @@ jobs:
           rootProject.name = "VoiceAgent"
           include(":app")
           END_OF_FILE_X
+      - name: Write build.gradle.kts
+        run: |
           cat > build.gradle.kts <<'END_OF_FILE_X'
           plugins {
               id("com.android.application") version "8.5.2" apply false
               id("org.jetbrains.kotlin.android") version "1.9.24" apply false
           }
           END_OF_FILE_X
+      - name: Write gradle.properties
+        run: |
           cat > gradle.properties <<'END_OF_FILE_X'
           org.gradle.jvmargs=-Xmx2g
           android.useAndroidX=false
           kotlin.code.style=official
           END_OF_FILE_X
+      - name: Write build.gradle.kts
+        run: |
           mkdir -p app
           cat > app/build.gradle.kts <<'END_OF_FILE_X'
           plugins {
@@ -70,6 +77,8 @@ jobs:
               }
           }
           END_OF_FILE_X
+      - name: Write AndroidManifest.xml
+        run: |
           mkdir -p app/src/main
           cat > app/src/main/AndroidManifest.xml <<'END_OF_FILE_X'
           <?xml version="1.0" encoding="utf-8"?>
@@ -131,6 +140,8 @@ jobs:
               </application>
           </manifest>
           END_OF_FILE_X
+      - name: Write nox_access.xml
+        run: |
           mkdir -p app/src/main/res/xml
           cat > app/src/main/res/xml/nox_access.xml <<'END_OF_FILE_X'
           <?xml version="1.0" encoding="utf-8"?>
@@ -143,6 +154,8 @@ jobs:
               android:description="@string/nox_access_desc"
               android:notificationTimeout="100" />
           END_OF_FILE_X
+      - name: Write strings.xml
+        run: |
           mkdir -p app/src/main/res/values
           cat > app/src/main/res/values/strings.xml <<'END_OF_FILE_X'
           <?xml version="1.0" encoding="utf-8"?>
@@ -150,6 +163,8 @@ jobs:
               <string name="nox_access_desc">Nox waifu ko voice se phone chalane (click, type, scroll) dene ke liye. Ye sirf tumhare bolne par kaam karta hai.</string>
           </resources>
           END_OF_FILE_X
+      - name: Write Brain.kt
+        run: |
           mkdir -p app/src/main/java/com/example/voiceagent
           cat > app/src/main/java/com/example/voiceagent/Brain.kt <<'END_OF_FILE_X'
           package com.example.voiceagent
@@ -514,6 +529,8 @@ jobs:
               }
           }
           END_OF_FILE_X
+      - name: Write Fish.kt
+        run: |
           mkdir -p app/src/main/java/com/example/voiceagent
           cat > app/src/main/java/com/example/voiceagent/Fish.kt <<'END_OF_FILE_X'
           package com.example.voiceagent
@@ -556,6 +573,8 @@ jobs:
               }
           }
           END_OF_FILE_X
+      - name: Write Ears.kt
+        run: |
           mkdir -p app/src/main/java/com/example/voiceagent
           cat > app/src/main/java/com/example/voiceagent/Ears.kt <<'END_OF_FILE_X'
           package com.example.voiceagent
@@ -708,6 +727,8 @@ jobs:
               }
           }
           END_OF_FILE_X
+      - name: Write NoxAccess.kt
+        run: |
           mkdir -p app/src/main/java/com/example/voiceagent
           cat > app/src/main/java/com/example/voiceagent/NoxAccess.kt <<'END_OF_FILE_X'
           package com.example.voiceagent
@@ -873,6 +894,8 @@ jobs:
               }
           }
           END_OF_FILE_X
+      - name: Write Characters.kt
+        run: |
           mkdir -p app/src/main/java/com/example/voiceagent
           cat > app/src/main/java/com/example/voiceagent/Characters.kt <<'END_OF_FILE_X'
           package com.example.voiceagent
@@ -940,6 +963,8 @@ jobs:
               }
           }
           END_OF_FILE_X
+      - name: Write MisuView.kt
+        run: |
           mkdir -p app/src/main/java/com/example/voiceagent
           cat > app/src/main/java/com/example/voiceagent/MisuView.kt <<'END_OF_FILE_X'
           package com.example.voiceagent
@@ -1362,6 +1387,8 @@ jobs:
               }
           }
           END_OF_FILE_X
+      - name: Write Overlay.kt
+        run: |
           mkdir -p app/src/main/java/com/example/voiceagent
           cat > app/src/main/java/com/example/voiceagent/Overlay.kt <<'END_OF_FILE_X'
           package com.example.voiceagent
@@ -1654,6 +1681,8 @@ jobs:
               }
           }
           END_OF_FILE_X
+      - name: Write MisuService.kt
+        run: |
           mkdir -p app/src/main/java/com/example/voiceagent
           cat > app/src/main/java/com/example/voiceagent/MisuService.kt <<'END_OF_FILE_X'
           package com.example.voiceagent
@@ -2468,9 +2497,8 @@ jobs:
                       }
                   }
                   return sb.toString().trim()
-              }
-
-              private fun applyVoice(t: TextToSpeech, emo: String) {
+          }
+          private fun applyVoice(t: TextToSpeech, emo: String) {
                   val saved = prefs.getString("voice", "") ?: ""
                   var set = false
                   if (saved.isNotEmpty()) {
@@ -2497,7 +2525,7 @@ jobs:
                   lastActivity = System.currentTimeMillis()
                   afterSpeak = then
                   speaking = true
-          stopRecognizer()
+                  stopRecognizer()
                   overlay.setBubble(display)
                   overlay.setExpression(brain.exprFor(emo))
                   overlay.setTalking(true)
@@ -2713,6 +2741,8 @@ jobs:
               }
           }
           END_OF_FILE_X
+      - name: Write MainActivity.kt
+        run: |
           mkdir -p app/src/main/java/com/example/voiceagent
           cat > app/src/main/java/com/example/voiceagent/MainActivity.kt <<'END_OF_FILE_X'
           package com.example.voiceagent
@@ -2953,8 +2983,7 @@ jobs:
                   head.orientation = LinearLayout.HORIZONTAL
                   head.gravity = Gravity.CENTER_VERTICAL
                   val logoId = resources.getIdentifier("ic_launcher", "mipmap", packageName)
-     
-             if (logoId != 0) {
+                  if (logoId != 0) {
                       val iv = ImageView(this)
                       iv.setImageResource(logoId)
                       head.addView(iv, LinearLayout.LayoutParams(dp(50), dp(50)))
@@ -3098,6 +3127,11 @@ jobs:
                   }
 
                   val fish = card(set, "Fish.audio awaaz (optional)")
+                  fish.addView(label("Fish.audio ki API key aur kisi voice ki Voice ID daalo. Sirf apni ya ijazat wali awaaz use karo.", 12f, "#B9AEFF", false))
+                  textInput(fish, "Fish API key", "fish_key", true)
+                  textInput(fish, "Fish Voice ID (reference id)", "fish_voice", false)
+                  textInput(fish, "Model (khaali = default)", "fish_model", false)
+                  toggle(fish, "Fish awaaz use karo", "fish_on", false)
                   fish.addView(label("Fish.audio ki API key aur kisi voice ki Voice ID daalo. Sirf apni ya ijazat wali awaaz use karo.", 12f, "#B9AEFF", false))
                   textInput(fish, "Fish API key", "fish_key", true)
                   textInput(fish, "Fish Voice ID (reference id)", "fish_voice", false)
@@ -3314,8 +3348,9 @@ jobs:
                           toast("Settings > Battery me Nox waifu ko Unrestricted karo")
                       }
                   }
-          }   
-          private fun openAccess() {
+              }
+
+              private fun openAccess() {
                   try {
                       startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                   } catch (e: Exception) {
@@ -3401,9 +3436,8 @@ jobs:
                       }
                   }
                   runOnUiThread { updateVoiceLabel() }
-              }
-
-              private fun updateVoiceLabel() {
+          }
+          private fun updateVoiceLabel() {
                   if (voices.isEmpty()) {
                       voiceBtn.text = "Awaaz list nahi mili (Settings > Text-to-speech)"
                   } else {
@@ -3524,6 +3558,8 @@ jobs:
               }
           }
           END_OF_FILE_X
+      - name: Write default character sprite
+        run: |
           mkdir -p app/src/main/res/drawable-nodpi
           base64 -d > app/src/main/res/drawable-nodpi/misu.png <<'END_OF_SPRITE'
           iVBORw0KGgoAAAANSUhEUgAAAUIAAAG4CAMAAAAHeh7RAAADAFBMVEUAAAAaFxsIBgcoGxv61ckh
@@ -4010,7 +4046,66 @@ jobs:
           PLwVpaPNZlLsELnYvb9a+4Zfw5Zp2XAxAWuZVfKLtV+2a7HiUlIkaknNHA7XfnWli0v6hfUzYb+S
           6khUIPmTL35F61fXN/L6/wERISPMIlHt/wAAAABJRU5ErkJggg==
           END_OF_SPRITE
+      - name: Write default app icon
+        run: |
+          mkdir -p app/src/main/res/mipmap-nodpi
+          base64 -d > app/src/main/res/mipmap-nodpi/ic_launcher.png <<'END_OF_ICON'
+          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
+          5ZoJ+QAAAABJRU5ErkJggg==
+          END_OF_ICON
           sed -i 's|<application|<application android:icon="@mipmap/ic_launcher"|' app/src/main/AndroidManifest.xml
+      - name: Write sprite extractor
+        run: |
           mkdir -p tools
           cat > tools/extract.py <<'END_OF_PY'
           # Nox waifu sprite extractor: sheets -> separate transparent PNGs
@@ -4175,6 +4270,8 @@ jobs:
 
           print(len(done), "sprites:", " ".join(done))
           END_OF_PY
+      - name: Use uploaded logo or character if present
+        run: |
           for f in misu.png misu.jpg misu.jpeg misu.webp; do
             if [ -f "$f" ]; then
               rm -f app/src/main/res/drawable-nodpi/misu.*
@@ -4195,7 +4292,7 @@ jobs:
           mkdir -p sprites_out
           python tools/extract.py sprites_out . || echo "sprite extraction skipped"
           cp sprites_out/*.png app/src/main/res/drawable-nodpi/ 2>/dev/null || true
-          ls app/src/main/res/drawable-nodpi | head -80
+          ls app/src/main/res/drawable-nodpi | wc -l
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -4208,4 +4305,3 @@ jobs:
         with:
           name: nox-waifu-apk
           path: app/build/outputs/apk/debug/app-debug.apk
-          
