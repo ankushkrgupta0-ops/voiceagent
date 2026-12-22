@@ -344,11 +344,13 @@ jobs:
               }
 
               private fun provider(key: String): String {
+                  val chosen = (prefs.getString("provider", "auto") ?: "auto").trim()
+                  if (chosen.isNotEmpty() && chosen != "auto") return chosen
                   return when {
                       key.startsWith("sk-ant-") -> "anthropic"
                       key.startsWith("sk-or-") -> "openrouter"
                       key.startsWith("gsk_") -> "groq"
-                      key.startsWith("AIza") -> "gemini"
+                      key.startsWith("AIza") || key.startsWith("AQ.") -> "gemini"
                       key.startsWith("sk-") -> "openai"
                       else -> "openrouter"
                   }
@@ -374,8 +376,15 @@ jobs:
                           model = if (custom.isNotEmpty()) custom else "gpt-4o-mini"
                           url = "https://api.openai.com/v1/chat/completions"
                       }
+                      "custom" -> {
+                          var base = (prefs.getString("llm_base_url", "") ?: "").trim().trimEnd('/')
+                          if (base.isEmpty()) throw Exception("Custom provider ke liye Base URL daalo (Settings > AI Brain)")
+                          if (!base.endsWith("/chat/completions")) base = base + "/chat/completions"
+                          model = if (custom.isNotEmpty()) custom else "gpt-4o-mini"
+                          url = base
+                      }
                       "gemini" -> {
-                          model = if (custom.isNotEmpty()) custom else "gemini-flash-latest"
+                          model = if (custom.isNotEmpty()) custom else "gemini-3.6-flash"
                           url = "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent"
                       }
                       else -> {
@@ -411,11 +420,11 @@ jobs:
                           JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", user))))
                       )
                       body.put("generationConfig", JSONObject().put("responseMimeType", "application/json").put("maxOutputTokens", maxTokens))
-                  } else if (prov == "groq" || prov == "openai") {
+                  } else if (prov == "groq" || prov == "openai" || prov == "custom") {
                       body.put("model", model)
                       body.put("max_tokens", maxTokens)
                       body.put("temperature", 0.7)
-                      body.put("response_format", JSONObject().put("type", "json_object"))
+                      if (prov != "custom") body.put("response_format", JSONObject().put("type", "json_object"))
                       body.put(
                           "messages",
                           JSONArray()
@@ -431,6 +440,9 @@ jobs:
                   val code = c.responseCode
                   val stream = if (code in 200..299) c.inputStream else c.errorStream
                   val raw = stream.bufferedReader().readText()
+                  if (code == 401 || code == 403) {
+                      throw Exception("API " + code + ": key galat hai ya provider galat chuna hai. Settings > AI Brain me Provider chuno. (provider abhi: " + prov + ")")
+                  }
                   if (code !in 200..299) throw Exception("API " + code + ": " + raw.take(200))
                   val json = JSONObject(raw)
                   var out = when (prov) {
@@ -658,8 +670,8 @@ jobs:
                   if (rec.state != AudioRecord.STATE_INITIALIZED) {
                       rec.release()
                       throw Exception("mic busy")
-          }
-          val frame = ShortArray(320)
+                  }
+                  val frame = ShortArray(320)
                   val pcm = ArrayList<ShortArray>()
                   val pre = ArrayList<ShortArray>()
                   var floor = 120.0
@@ -2000,7 +2012,7 @@ jobs:
                   if (active && inFollow() && groqKey().isNotEmpty() && !forceRecognizer) {
                       startEars()
                       return
-          }
+                  }
                   if (!SpeechRecognizer.isRecognitionAvailable(this)) return
                   stopRecognizer()
                   val gen = ++recGen
@@ -3195,9 +3207,19 @@ jobs:
                   toggle(ear, "Battery saver listening (wake word dheere sunti hai)", "battery", false)
 
                   val bc = card(set, "AI Brain")
+                  val provLabel = label("Provider: " + (prefs.getString("provider", "auto") ?: "auto"), 13f, "#FFFFFF", true)
+                  provLabel.setPadding(0, dp(8), 0, 0)
+                  bc.addView(provLabel)
+                  chips(bc, arrayOf("auto", "groq", "gemini", "openrouter", "openai", "claude", "custom")) {
+                      val m = if (it == "claude") "anthropic" else it
+                      prefs.edit().putString("provider", m).apply()
+                      provLabel.text = "Provider: " + m
+                  }
                   bc.addView(label("Koi bhi key chalegi: Groq (gsk_, free aur tez), Gemini (AIza), OpenRouter (sk-or-), OpenAI (sk-), Claude (sk-ant-). Key khaali ho aur Groq key upar daali ho to wahi use hoti hai.", 12f, "#B9AEFF", false))
                   textInput(bc, "Yahan key paste karo", "key", true)
                   textInput(bc, "Model naam (optional, khaali = default)", "llm_model", false)
+                  bc.addView(label("Agar key kisi aur site ki hai (sk- se shuru par OpenAI ki nahi), to Provider 'custom' chuno aur us site ka Base URL daalo (jaise https://api.site.com/v1):", 12f, "#B9AEFF", false))
+                  textInput(bc, "Base URL", "llm_base_url", false)
                   toggle(bc, "Roast mode (kabhi kabhi mazaak me chhedna)", "roast", true)
                   toggle(bc, "Misu khud baat shuru kare", "proactive", true)
                   seek(bc, "Kitni der me (average)", "proactive_min", 5, 60, 15, " min")
