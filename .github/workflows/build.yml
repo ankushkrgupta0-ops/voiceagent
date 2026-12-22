@@ -235,8 +235,9 @@ jobs:
               }
 
               fun apiKey(): String {
-                  val k = prefs.getString("key", "") ?: ""
-                  return k.trim()
+                  val k = (prefs.getString("key", "") ?: "").trim()
+                  if (k.isNotEmpty()) return k
+                  return (prefs.getString("groq_key", "") ?: "").trim()
               }
 
               // ----- Memory controls -----
@@ -342,50 +343,101 @@ jobs:
                   return call("SITUATION: senpai has not spoken for a while. Start a natural conversation yourself: ask if they are busy, ask about their day, say you have something to tell them, or bring up something interesting. Keep it short. Use action none.")
               }
 
+              private fun provider(key: String): String {
+                  return when {
+                      key.startsWith("sk-ant-") -> "anthropic"
+                      key.startsWith("sk-or-") -> "openrouter"
+                      key.startsWith("gsk_") -> "groq"
+                      key.startsWith("AIza") -> "gemini"
+                      key.startsWith("sk-") -> "openai"
+                      else -> "openrouter"
+                  }
+              }
+
               private fun post(system: String, user: String, maxTokens: Int): String {
                   val key = apiKey()
                   if (key.isEmpty()) throw Exception("NOKEY")
-                  val isAnthropic = key.startsWith("sk-ant-")
-                  val url = if (isAnthropic) {
-                      "https://api.anthropic.com/v1/messages"
-                  } else {
-                      "https://openrouter.ai/api/v1/chat/completions"
+                  val prov = provider(key)
+                  val custom = (prefs.getString("llm_model", "") ?: "").trim()
+                  val url: String
+                  val model: String
+                  when (prov) {
+                      "anthropic" -> {
+                          model = if (custom.isNotEmpty()) custom else MODEL
+                          url = "https://api.anthropic.com/v1/messages"
+                      }
+                      "groq" -> {
+                          model = if (custom.isNotEmpty()) custom else "llama-3.3-70b-versatile"
+                          url = "https://api.groq.com/openai/v1/chat/completions"
+                      }
+                      "openai" -> {
+                          model = if (custom.isNotEmpty()) custom else "gpt-4o-mini"
+                          url = "https://api.openai.com/v1/chat/completions"
+                      }
+                      "gemini" -> {
+                          model = if (custom.isNotEmpty()) custom else "gemini-flash-latest"
+                          url = "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent"
+                      }
+                      else -> {
+                          model = if (custom.isNotEmpty()) custom else FREE_MODEL
+                          url = "https://openrouter.ai/api/v1/chat/completions"
+                      }
                   }
                   val c = URL(url).openConnection() as HttpURLConnection
                   c.requestMethod = "POST"
                   c.setRequestProperty("content-type", "application/json")
-                  if (isAnthropic) {
+                  if (prov == "anthropic") {
                       c.setRequestProperty("x-api-key", key)
                       c.setRequestProperty("anthropic-version", "2023-06-01")
+                  } else if (prov == "gemini") {
+                      c.setRequestProperty("x-goog-api-key", key)
                   } else {
                       c.setRequestProperty("Authorization", "Bearer " + key)
                   }
                   c.connectTimeout = 15000
                   c.readTimeout = 60000
                   c.doOutput = true
-                  val msg = JSONObject()
-                  msg.put("role", "user")
+
                   val body = JSONObject()
-                  if (isAnthropic) {
-                      msg.put("content", user)
-                      body.put("model", MODEL)
+                  if (prov == "anthropic") {
+                      body.put("model", model)
                       body.put("system", system)
+                      body.put("max_tokens", maxTokens)
+                      body.put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", user)))
+                  } else if (prov == "gemini") {
+                      body.put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
+                      body.put(
+                          "contents",
+                          JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", user))))
+                      )
+                      body.put("generationConfig", JSONObject().put("responseMimeType", "application/json").put("maxOutputTokens", maxTokens))
+                  } else if (prov == "groq" || prov == "openai") {
+                      body.put("model", model)
+                      body.put("max_tokens", maxTokens)
+                      body.put("temperature", 0.7)
+                      body.put("response_format", JSONObject().put("type", "json_object"))
+                      body.put(
+                          "messages",
+                          JSONArray()
+                              .put(JSONObject().put("role", "system").put("content", system))
+                              .put(JSONObject().put("role", "user").put("content", user))
+                      )
                   } else {
-                      msg.put("content", system + "\n\n" + user)
-                      body.put("model", FREE_MODEL)
+                      body.put("model", model)
+                      body.put("max_tokens", maxTokens)
+                      body.put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", system + "\n\n" + user)))
                   }
-                  body.put("max_tokens", maxTokens)
-                  body.put("messages", JSONArray().put(msg))
                   c.outputStream.use { it.write(body.toString().toByteArray()) }
                   val code = c.responseCode
                   val stream = if (code in 200..299) c.inputStream else c.errorStream
                   val raw = stream.bufferedReader().readText()
-                  if (code !in 200..299) throw Exception("API " + code + ": " + raw)
+                  if (code !in 200..299) throw Exception("API " + code + ": " + raw.take(200))
                   val json = JSONObject(raw)
-                  var out = if (isAnthropic) {
-                      json.getJSONArray("content").getJSONObject(0).getString("text")
-                  } else {
-                      json.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content", "")
+                  var out = when (prov) {
+                      "anthropic" -> json.getJSONArray("content").getJSONObject(0).getString("text")
+                      "gemini" -> json.getJSONArray("candidates").getJSONObject(0).getJSONObject("content")
+                          .getJSONArray("parts").getJSONObject(0).optString("text", "")
+                      else -> json.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content", "")
                   }
                   if (out == "null") out = ""
                   return out
@@ -405,7 +457,9 @@ jobs:
               }
 
               private fun call(userLine: String): JSONObject {
-                  val out = post(systemText(), historyText() + userLine, 800)
+                  var out = post(systemText(), historyText() + userLine, 800)
+                  if (out.isBlank()) out = post(systemText(), historyText() + userLine, 800)
+                  if (out.isBlank()) throw Exception("EMPTY")
                   val j = parseJson(out)
                   if (j != null) return j
                   val fallback = JSONObject()
@@ -417,7 +471,8 @@ jobs:
               // Phone chalane ka ek-ek kadam
               fun agentStep(goal: String, screen: String, log: String): JSONObject {
                   val user = "GOAL: " + goal + "\n\nSTEPS SO FAR:\n" + (if (log.isBlank()) "(none)" else log) + "\nSCREEN:\n" + screen
-                  val out = post(AGENT, user, 500)
+                  var out = post(AGENT, user, 500)
+                  if (out.isBlank()) out = post(AGENT, user, 500)
                   val j = parseJson(out)
                   if (j != null) return j
                   val f = JSONObject()
@@ -603,8 +658,8 @@ jobs:
                   if (rec.state != AudioRecord.STATE_INITIALIZED) {
                       rec.release()
                       throw Exception("mic busy")
-                  }
-                  val frame = ShortArray(320)
+          }
+          val frame = ShortArray(320)
                   val pcm = ArrayList<ShortArray>()
                   val pre = ArrayList<ShortArray>()
                   var floor = 120.0
@@ -1727,6 +1782,7 @@ jobs:
                   const val ACTION_STOP = "misu.STOP"
                   const val ACTION_SUMMON = "misu.SUMMON"
                   const val ACTION_REFRESH = "misu.REFRESH"
+                  const val ACTION_RUN = "misu.RUN"
 
                   @Volatile
                   var running = false
@@ -1751,6 +1807,7 @@ jobs:
               private var wl: PowerManager.WakeLock? = null
               private var player: MediaPlayer? = null
               private var earsGen = 0
+              private var followUntil = 0L
               private var forceRecognizer = false
               private var agentGoal = ""
               private var agentSteps = 0
@@ -1815,6 +1872,7 @@ jobs:
               private val draftLine = Line("Draft khol diya, senpai. Send aap dabana! ✉️", "ड्राफ़्ट खोल दिया सेनपाई। सेंड आप दबाना!")
               private val noEmailLine = Line("Senpai, kis email address par bhejun? 📧", "सेनपाई, किस ईमेल एड्रेस पर भेजूँ?")
               private val longLine = Line("Senpai, ye kaafi lamba ho gaya, yahin rokti hoon. 😅", "सेनपाई, ये काफ़ी लंबा हो गया, यहीं रोकती हूँ।")
+              private val emptyLine = Line("Senpai, free model ne jawab nahi diya. Settings me Groq key (gsk_) daalo, wo free aur tez hai 🙏", "सेनपाई, फ़्री मॉडल ने जवाब नहीं दिया। सेटिंग्स में ग्रोक की डालो, वो फ़्री और तेज़ है।")
               private val callLine = Line("Call laga rahi hoon, senpai! 📞", "कॉल लगा रही हूँ सेनपाई!")
 
               private fun pick(l: List<Line>): Line {
@@ -1893,7 +1951,15 @@ jobs:
                       wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nox:listen")
                       wl?.acquire()
                   }
-                  if (act == ACTION_SUMMON) {
+                  if (act == ACTION_RUN) {
+                      val js = intent?.getStringExtra("json") ?: "{}"
+                      try {
+                          activate()
+                          onBrain(JSONObject(js), null, null, false)
+                      } catch (e: Exception) {
+                          restartListening(300L)
+                      }
+                  } else if (act == ACTION_SUMMON) {
                       wake("")
                   } else if (!active) {
                       restartListening(300L)
@@ -1931,10 +1997,10 @@ jobs:
                       stopSelf()
                       return
                   }
-                  if (active && groqKey().isNotEmpty() && !forceRecognizer) {
+                  if (active && inFollow() && groqKey().isNotEmpty() && !forceRecognizer) {
                       startEars()
                       return
-                  }
+          }
                   if (!SpeechRecognizer.isRecognitionAvailable(this)) return
                   stopRecognizer()
                   val gen = ++recGen
@@ -1964,7 +2030,7 @@ jobs:
                               restartListening(idleDelay())
                               return
                           }
-                          if (active) {
+                          if (active && inFollow()) {
                               handleUtterance(txt)
                           } else {
                               val c = wakeCommand(txt)
@@ -1984,6 +2050,14 @@ jobs:
                   }
               }
 
+              private fun siriOn(): Boolean {
+                  return prefs.getBoolean("siri", true)
+              }
+
+              private fun inFollow(): Boolean {
+                  return !siriOn() || System.currentTimeMillis() < followUntil
+              }
+
               private fun groqKey(): String {
                   return (prefs.getString("groq_key", "") ?: "").trim()
               }
@@ -1996,7 +2070,8 @@ jobs:
                       var text: String? = null
                       var err: String? = null
                       try {
-                          text = Ears.capture(key, 25000L) { gen != earsGen || destroyed }
+                          val wait = if (siriOn()) Math.max(1500L, followUntil - System.currentTimeMillis()) else 25000L
+                          text = Ears.capture(key, wait) { gen != earsGen || destroyed }
                       } catch (e: Exception) {
                           err = e.message ?: "error"
                       }
@@ -2009,6 +2084,7 @@ jobs:
                                   overlay.setBubble("Whisper error: " + e2)
                                   restartListening(500L)
                               } else if (t2 == null || t2.isBlank()) {
+                                  if (!inFollow()) overlay.anim("idle", 0L)
                                   restartListening(80L)
                               } else {
                                   forceRecognizer = false
@@ -2056,28 +2132,33 @@ jobs:
 
               // ------------------------------------------------------------ wake / sleep
 
+              private fun activate(): Boolean {
+                  if (active) return true
+                  active = true
+                  brain.onSessionStart()
+                  val shown = overlay.show()
+                  h.removeCallbacks(idleRun)
+                  h.postDelayed(idleRun, 15000L)
+                  scheduleProactive()
+                  return shown
+              }
+
               private fun wake(cmd: String) {
                   lastActivity = System.currentTimeMillis()
                   stopRecognizer()
-                  if (!active) {
-                      active = true
-                      brain.onSessionStart()
-                      val shown = overlay.show()
-                      h.removeCallbacks(idleRun)
-                      h.postDelayed(idleRun, 15000L)
-                      scheduleProactive()
-                      if (!shown) {
-                          val l = noOverlayLine
-                          speak(l.show, l.say, "worried", "sad", null)
-                          return
-                      }
-                      if (cmd.isBlank()) {
-                          val g = pick(greetLines)
-                          speak(g.show, g.say, "happy", "wave", null)
-                          return
-                      }
+                  val was = active
+                  val shown = activate()
+                  if (!shown && !was) {
+                      val l = noOverlayLine
+                      speak(l.show, l.say, "worried", "sad", null)
+                      return
                   }
-                  if (cmd.isNotBlank()) handleUtterance(cmd) else restartListening(300L)
+                  if (cmd.isNotBlank()) {
+                      handleUtterance(cmd)
+                      return
+                  }
+                  val g = pick(greetLines)
+                  speak(g.show, g.say, "happy", "wave", null)
               }
 
               private fun goToSleep() {
@@ -2172,15 +2253,15 @@ jobs:
                   }.start()
               }
 
-              private fun onBrain(res: JSONObject?, err: String?, userLine: String?) {
+              private fun onBrain(res: JSONObject?, err: String?, userLine: String?, apply: Boolean = true) {
                   busy = false
                   if (res == null) {
-                      val l = if (err == "NOKEY") noKeyLine else netErrLine
-                      val detail = if (err != null && err != "NOKEY") "\n(" + err.take(90) + ")" else ""
+                      val l = if (err == "NOKEY") noKeyLine else if (err == "EMPTY") emptyLine else netErrLine
+                      val detail = if (err != null && err != "NOKEY" && err != "EMPTY") "\n(" + err.take(90) + ")" else ""
                       speak(l.show + detail, l.say, "worried", "sad", null)
                       return
                   }
-                  brain.applyResult(res, userLine)
+                  if (apply) brain.applyResult(res, userLine)
                   val reply = res.optString("reply", "")
                   val say = res.optString("say", "")
                   var emo = res.optString("emotion", "").lowercase().trim()
@@ -2497,8 +2578,9 @@ jobs:
                       }
                   }
                   return sb.toString().trim()
-          }
-          private fun applyVoice(t: TextToSpeech, emo: String) {
+              }
+
+              private fun applyVoice(t: TextToSpeech, emo: String) {
                   val saved = prefs.getString("voice", "") ?: ""
                   var set = false
                   if (saved.isNotEmpty()) {
@@ -2633,7 +2715,13 @@ jobs:
                       a()
                       return
                   }
-                  if (active) overlay.anim("listen", 0L)
+                  if (active) {
+                      followUntil = System.currentTimeMillis() + 9000L
+                      overlay.anim("listen", 0L)
+                      h.postDelayed({
+                          if (active && !speaking && !busy && !inFollow()) overlay.anim("idle", 0L)
+                      }, 9200L)
+                  }
                   restartListening(450L)
               }
 
@@ -3103,11 +3191,13 @@ jobs:
                   val ear = card(set, "Sunna (Hearing)")
                   ear.addView(label("Door se aur saaf sunne ke liye free Groq key (console.groq.com) daalo. Key daalte hi baat-cheet me Whisper use hota hai.", 12f, "#B9AEFF", false))
                   textInput(ear, "Groq API key (gsk_...)", "groq_key", true)
+                  toggle(ear, "Siri jaisa mode: wake word se mic ON, bolna band karte hi mic band, kaam, phir 9 sec follow-up", "siri", true)
                   toggle(ear, "Battery saver listening (wake word dheere sunti hai)", "battery", false)
 
                   val bc = card(set, "AI Brain")
-                  bc.addView(label("API key (OpenRouter sk-or-... ya Claude sk-ant-...). Phone control ke liye Claude key sabse bharosemand hai.", 12f, "#B9AEFF", false))
+                  bc.addView(label("Koi bhi key chalegi: Groq (gsk_, free aur tez), Gemini (AIza), OpenRouter (sk-or-), OpenAI (sk-), Claude (sk-ant-). Key khaali ho aur Groq key upar daali ho to wahi use hoti hai.", 12f, "#B9AEFF", false))
                   textInput(bc, "Yahan key paste karo", "key", true)
+                  textInput(bc, "Model naam (optional, khaali = default)", "llm_model", false)
                   toggle(bc, "Roast mode (kabhi kabhi mazaak me chhedna)", "roast", true)
                   toggle(bc, "Misu khud baat shuru kare", "proactive", true)
                   seek(bc, "Kitni der me (average)", "proactive_min", 5, 60, 15, " min")
@@ -3127,11 +3217,6 @@ jobs:
                   }
 
                   val fish = card(set, "Fish.audio awaaz (optional)")
-                  fish.addView(label("Fish.audio ki API key aur kisi voice ki Voice ID daalo. Sirf apni ya ijazat wali awaaz use karo.", 12f, "#B9AEFF", false))
-                  textInput(fish, "Fish API key", "fish_key", true)
-                  textInput(fish, "Fish Voice ID (reference id)", "fish_voice", false)
-                  textInput(fish, "Model (khaali = default)", "fish_model", false)
-                  toggle(fish, "Fish awaaz use karo", "fish_on", false)
                   fish.addView(label("Fish.audio ki API key aur kisi voice ki Voice ID daalo. Sirf apni ya ijazat wali awaaz use karo.", 12f, "#B9AEFF", false))
                   textInput(fish, "Fish API key", "fish_key", true)
                   textInput(fish, "Fish Voice ID (reference id)", "fish_voice", false)
@@ -3248,12 +3333,14 @@ jobs:
                       val e2 = err
                       runOnUiThread {
                           if (r2 == null) {
-                              typing.text = if (e2 == "NOKEY") "Pehle Settings me API key daalo \uD83D\uDD11" else "Error: " + e2
+                              typing.text = if (e2 == "NOKEY") "Pehle Settings me API key daalo (Groq gsk_ free hai) \uD83D\uDD11" else if (e2 == "EMPTY") "Free model ne jawab nahi diya. Settings me Groq key (gsk_) daalo, wo free aur tez hai." else "Error: " + e2
                               chatAvatar.expr = "concerned"
                               chatAvatar.play("sad")
                           } else {
                               brain.applyResult(r2, txt)
                               typing.text = r2.optString("reply", "...")
+                              val act = r2.optString("action", "none")
+                              if (act != "none" && act != "null" && act.isNotEmpty()) runInService(r2)
                               var emo = r2.optString("emotion", "").lowercase().trim()
                               if (!Brain.EMOTIONS.contains(emo)) emo = "calm"
                               chatAvatar.expr = brain.exprFor(emo)
@@ -3379,6 +3466,19 @@ jobs:
                   return true
               }
 
+              private fun runInService(j: JSONObject) {
+                  if (!hasMic()) {
+                      toast("Phone chalane ke liye pehle mic permission do")
+                      askPermissions()
+                      return
+                  }
+                  val i = Intent(this, MisuService::class.java)
+                  i.action = MisuService.ACTION_RUN
+                  i.putExtra("json", j.toString())
+                  startForegroundService(i)
+                  startBtn.postDelayed({ refreshStatus() }, 900L)
+              }
+
               private fun toggleService() {
                   if (MisuService.running) {
                       val i = Intent(this, MisuService::class.java)
@@ -3436,8 +3536,9 @@ jobs:
                       }
                   }
                   runOnUiThread { updateVoiceLabel() }
-          }
-          private fun updateVoiceLabel() {
+              }
+
+              private fun updateVoiceLabel() {
                   if (voices.isEmpty()) {
                       voiceBtn.text = "Awaaz list nahi mili (Settings > Text-to-speech)"
                   } else {
